@@ -1,0 +1,3 @@
+# Livros aprovados pelo PO para a carga (um id do Project Gutenberg por linha).
+# Gere a lista com: python bookshelf_carga.py candidatos  (ou o workflow "Acervo · candidatos")
+# e copie para cá o gutenberg_id dos aprovados. Texto depois de # é comentário.
