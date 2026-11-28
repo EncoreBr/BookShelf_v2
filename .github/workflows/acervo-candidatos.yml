@@ -1,0 +1,30 @@
+name: Acervo · candidatos
+
+# Lista os livros em português do Project Gutenberg com a conta da regra dos 70 anos.
+# Não toca no banco. O CSV sai como artefato da execução para o PO aprovar.
+on:
+  workflow_dispatch:
+    inputs:
+      limite:
+        description: Quantos livros listar
+        default: "300"
+
+jobs:
+  candidatos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Testes do script
+        working-directory: scripts/carga
+        run: python -m unittest -v test_carga
+      - name: Listar candidatos
+        working-directory: scripts/carga
+        run: python bookshelf_carga.py candidatos --limite "${{ inputs.limite }}" --saida candidatos.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidatos
+          path: scripts/carga/candidatos.csv
