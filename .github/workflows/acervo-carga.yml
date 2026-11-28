@@ -1,0 +1,53 @@
+name: Acervo · carga
+
+# Carrega no Supabase os livros de scripts/carga/livros_aprovados.txt (ou os ids informados).
+# Roda à mão e também sempre que a lista de aprovados muda na main.
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: Ids do Gutenberg separados por espaço (vazio = usar livros_aprovados.txt)
+        required: false
+        default: ""
+      publicar:
+        description: Tentar publicar (o banco retém o que não está em domínio público)
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - scripts/carga/livros_aprovados.txt
+
+concurrency:
+  group: acervo-carga
+  cancel-in-progress: false
+
+jobs:
+  carga:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: producao
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      IDS: ${{ inputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Testes do script
+        working-directory: scripts/carga
+        run: python -m unittest -v test_carga
+      - name: Carregar livros
+        working-directory: scripts/carga
+        run: |
+          ARGS=""
+          if [ -n "$IDS" ]; then ARGS="--ids $IDS"; fi
+          if [ "${{ inputs.publicar }}" = "true" ]; then ARGS="$ARGS --publicar"; fi
+          python bookshelf_carga.py carregar $ARGS --relatorio relatorio_carga.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: relatorio-carga
+          path: scripts/carga/relatorio_carga.csv
