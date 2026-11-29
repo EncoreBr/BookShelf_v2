@@ -73,6 +73,24 @@ class Texto(unittest.TestCase):
 
 
 class Carga(unittest.TestCase):
+    def test_endereco_supabase_sem_caminho_duplicado(self):
+        for url in (
+            "https://bookshelf.supabase.co",
+            "https://bookshelf.supabase.co/",
+            " https://bookshelf.supabase.co/rest/v1/ ",
+            "https://bookshelf.supabase.co/rest/v1",
+            "https://bookshelf.supabase.co/rest/v1/rest/v1///",
+        ):
+            with self.subTest(url=url):
+                db = bc.Supabase(url, "chave-falsa")
+                self.assertEqual(db.base, "https://bookshelf.supabase.co/rest/v1/")
+                resposta = mock.MagicMock()
+                resposta.__enter__.return_value.read.return_value = b'[{"id": 1}]'
+                with mock.patch.object(bc.urllib.request, "urlopen", return_value=resposta) as abrir:
+                    self.assertEqual(db.upsert("autores", [{"slug": "machado"}], "slug"), [{"id": 1}])
+                self.assertEqual(abrir.call_args.args[0].full_url,
+                                 "https://bookshelf.supabase.co/rest/v1/autores?on_conflict=slug")
+
     def test_carregar_livro_com_banco_falso(self):
         chamadas = []
 
@@ -100,6 +118,23 @@ class Carga(unittest.TestCase):
         self.assertIn("Ele falou", cap["texto_atual"])
         self.assertIn("Elle fallou", cap["texto_original"])
         self.assertEqual(chamadas[-1], ("patch", {"status": "retido"}))
+
+
+class Espelhos(unittest.TestCase):
+    def test_cai_para_espelho_quando_site_principal_falha(self):
+        visitadas = []
+
+        def falso(url, tentativas=4, timeout=60):
+            visitadas.append(url)
+            if "gutenberg.org/ebooks" in url or url.endswith("-0.txt") is False:
+                raise bc.urllib.error.URLError("503")
+            return "Olá".encode("iso-8859-1")
+
+        with mock.patch.object(bc, "_get", side_effect=falso):
+            texto = bc.baixar_texto({"formats": {"text/plain; charset=utf-8": "https://www.gutenberg.org/ebooks/23400.txt.utf-8"}}, 23400)
+        self.assertEqual(texto, "Olá")
+        self.assertEqual(visitadas[0], "https://www.gutenberg.org/ebooks/23400.txt.utf-8")
+        self.assertIn("2/3/4/0/23400/23400-0.txt", visitadas[-1])
 
 
 if __name__ == "__main__":

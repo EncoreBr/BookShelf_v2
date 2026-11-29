@@ -197,7 +197,10 @@ def baixar_texto(livro: dict, gid: int) -> str:
 
 class Supabase:
     def __init__(self, url: str, chave: str):
-        self.base = url.rstrip("/") + "/rest/v1/"
+        base = url.strip().rstrip("/")
+        while base.endswith("/rest/v1"):
+            base = base[:-len("/rest/v1")].rstrip("/")
+        self.base = base + "/rest/v1/"
         self.h = {"apikey": chave, "Authorization": f"Bearer {chave}",
                   "Content-Type": "application/json"}
 
