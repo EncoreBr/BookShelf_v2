@@ -236,6 +236,9 @@ def chamar_gemini(sistema: str, usuario: str, modelo: str, chave: str, max_token
                            "output_tokens": uso.get("candidatesTokenCount", 0) + uso.get("thoughtsTokenCount", 0)}
         except urllib.error.HTTPError as e:
             corpo_erro = e.read().decode(errors="replace")[:400]
+            if e.code in (402, 403):
+                raise CotaEsgotada("a chave pertence a um projeto com faturamento (pré-pago sem crédito) ou sem permissão; "
+                                   "crie a chave num projeto do AI Studio sem faturamento para usar o nível gratuito") from None
             if e.code == 429 and ("PerDay" in corpo_erro or "per day" in corpo_erro.lower()):
                 raise CotaEsgotada("cota diária gratuita esgotada; rode de novo amanhã (renova à meia-noite do Pacífico)") from None
             if e.code in (429, 500, 503) and tentativa < 4:
