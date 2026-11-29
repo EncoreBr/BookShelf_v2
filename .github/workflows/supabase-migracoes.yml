@@ -31,6 +31,7 @@ jobs:
       - name: Aplicar migrações
         run: supabase db push --remote --yes --password "$SUPABASE_DB_PASSWORD"
       - name: Confirmar objetos solicitados (somente leitura)
+        if: always()
         run: |
           python3 - <<'PYTHON'
           import json, os, urllib.request
