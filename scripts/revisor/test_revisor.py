@@ -59,5 +59,21 @@ class TestRevisor(unittest.TestCase):
         self.assertEqual(revisor.hash_texto("a"), revisor.hash_texto("a"))
 
 
+
+class TestGemini(unittest.TestCase):
+    def test_escolhe_o_flash_estavel_mais_novo(self):
+        nomes = ["gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.9-flash-preview-11-2026",
+                 "gemini-3.8-flash-image", "gemini-3.8-pro", "gemini-flash-latest", "gemini-3.10-flash"]
+        self.assertEqual(revisor.escolher_flash(nomes), "gemini-3.10-flash")
+        self.assertIsNone(revisor.escolher_flash(["gemini-3.8-pro"]))
+
+    def test_ritmo_espaca_as_chamadas(self):
+        ritmo = revisor.Ritmo(600)  # 0,1 s entre chamadas
+        inicio = revisor.time.monotonic()
+        for _ in range(3):
+            ritmo.esperar()
+        self.assertGreaterEqual(revisor.time.monotonic() - inicio, 0.19)
+
+
 if __name__ == "__main__":
     unittest.main()
