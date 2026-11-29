@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import threading
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
@@ -85,17 +86,19 @@ class Frequencias:
 
 _FREQ: Frequencias | None = None
 _FREQ_TENTADA = False
+_TRAVA = threading.Lock()  # vários livros em paralelo: carregar uma vez só, por completo
 
 
 def frequencias() -> Frequencias | None:
     global _FREQ, _FREQ_TENTADA
-    if not _FREQ_TENTADA:
-        _FREQ_TENTADA = True
+    with _TRAVA:
+      if not _FREQ_TENTADA:
         caminho = Path(os.environ.get("FREQ_PT", AQUI / ".cache" / "frequencias_pt.txt"))
         if caminho.exists():
             _FREQ = Frequencias(caminho)
         else:
             print(f"Aviso: frequências {caminho} ausentes; escolhas sem desempate por uso.", file=sys.stderr)
+        _FREQ_TENTADA = True
     return _FREQ
 
 
@@ -106,18 +109,20 @@ def usar_frequencias(fq: Frequencias | None) -> None:
 
 
 _LEXICO: Lexico | None = None
+_TRAVA_LEXICO = threading.Lock()
 _LEXICO_TENTADO = False
 
 
 def lexico() -> Lexico | None:
     global _LEXICO, _LEXICO_TENTADO
-    if not _LEXICO_TENTADO:
-        _LEXICO_TENTADO = True
+    with _TRAVA_LEXICO:
+      if not _LEXICO_TENTADO:
         caminho = Path(os.environ.get("LEXICO_PT", AQUI / ".cache" / "lexico_pt.txt"))
         if caminho.exists():
             _LEXICO = Lexico(caminho)
         else:
             print(f"Aviso: dicionário {caminho} ausente; grafia só com regras fixas (v1).", file=sys.stderr)
+        _LEXICO_TENTADO = True
     return _LEXICO
 
 
