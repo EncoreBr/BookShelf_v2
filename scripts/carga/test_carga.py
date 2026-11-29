@@ -198,7 +198,7 @@ class GrafiaV2(unittest.TestCase):
     FORMAS = ["características", "pétalas", "estética", "ocidental", "compreende", "elas", "ele",
               "paisagem", "paradoxais", "vai", "num", "daquele", "farmácia", "teatro", "cavalos",
               "ontem", "ciência", "exata", "ato", "pronto", "quase", "país", "pais", "árvores",
-              "arvores", "esta", "está", "Egito", "esponsais", "nipônico", "a", "de", "o", "e"]
+              "arvores", "esta", "está", "Egito", "memórias", "memorias", "póstumas", "Brás", "histórias", "historias", "sem", "data", "esponsais", "nipônico", "a", "de", "o", "e"]
 
     def setUp(self):
         import tempfile
@@ -222,6 +222,10 @@ class GrafiaV2(unittest.TestCase):
     def test_nao_mexe_no_que_existe_e_resolve_homografos(self):
         self.assertEqual(grafia.atualizar("esta está pais"), "esta está pais")
         self.assertEqual(grafia.atualizar("as arvores do paiz"), "as árvores do país")
+
+    def test_titulo_com_maiusculas(self):
+        self.assertEqual(grafia.atualizar("Memorias Posthumas de Braz"), "Memórias Póstumas de Brás")
+        self.assertEqual(grafia.atualizar("Historias Sem Data"), "Histórias Sem Data")
 
     def test_excecoes_e_caixa(self):
         self.assertEqual(grafia.atualizar("Hontem. Mez. Singular Occurrencia."), "Ontem. Mês. Singular Ocorrência.")

@@ -133,6 +133,7 @@ _PREFERIR_ACENTO_PALAVRAS = {
     "gloria", "glorias", "memoria", "memorias", "materia", "materias", "camara", "camaras",
     "lampada", "lampadas", "sabado", "sabados", "numero", "numeros", "ultimo", "ultima",
     "ultimos", "ultimas", "proximo", "proxima", "unico", "unica", "publico", "publica",
+    "papeis", "historias", "memorias", "contemporaneas",
 }
 
 
@@ -181,7 +182,7 @@ EXCECOES = {
     "occorrer": "ocorrer", "quiz": "quis", "poz": "pôs", "fez": "fez", "vez": "vez",
     "dous": "dois", "cousa": "coisa", "cousas": "coisas", "doudo": "doido", "louro": "louro",
     "hespanhol": "espanhol", "hespanha": "Espanha", "logar": "lugar", "logares": "lugares",
-    "assucar": "açúcar", "egreja": "igreja", "egrejas": "igrejas", "deos": "deus",
+    "assucar": "açúcar", "egreja": "igreja", "egrejas": "igrejas", "deos": "deus", "braz": "brás", "papeis": "papéis",
 }
 
 
@@ -238,11 +239,11 @@ def atualizar_palavra(p: str) -> str:
         return _v1_palavra(p)
     baixa = p.lower()
     if p[0].isupper():
-        if lx.existe(baixa) or any(f == p for f in lx.formas(sem_acento(baixa))):
-            return p
-        nova = _atualizar_minuscula(baixa)
+        nova = _atualizar_minuscula(baixa)  # mesma regra das minúsculas (Memorias → Memórias)
         if nova is not None:
-            return _casar_caixa(p, nova)
+            return _casar_caixa(p, nova) if nova != baixa else p
+        if any(f == p for f in lx.formas(sem_acento(baixa))):
+            return p
         prop = _nome_proprio(lx, p)
         return prop if prop else p
     nova = _atualizar_minuscula(baixa)
