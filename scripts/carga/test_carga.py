@@ -99,6 +99,9 @@ class Carga(unittest.TestCase):
                 chamadas.append((tabela, linhas))
                 return [{"id": len(chamadas)}]
 
+            def upsert_lotes(self, tabela, linhas, conflito):
+                chamadas.append((tabela, linhas))
+
             def patch(self, tabela, filtro, valores):
                 chamadas.append(("patch", valores))
                 if valores.get("status") == "publicado":
@@ -110,7 +113,8 @@ class Carga(unittest.TestCase):
         self.assertEqual(r["resultado"], "retido (fora do domínio público)")
         tabelas = [c[0] for c in chamadas]
         self.assertEqual(tabelas[:3], ["autores", "livros", "livros_autores"])
-        self.assertEqual(tabelas.count("capitulos"), 2)
+        self.assertEqual(tabelas.count("capitulos"), 1)  # um envio só
+        self.assertEqual(len(next(c[1] for c in chamadas if c[0] == "capitulos")), 2)
         livro = next(c[1][0] for c in chamadas if c[0] == "livros")
         self.assertNotIn("status", livro)
         self.assertEqual(livro["slug"], "dom-casmurro-machado-de-assis")
@@ -135,6 +139,42 @@ class Espelhos(unittest.TestCase):
         self.assertEqual(texto, "Olá")
         self.assertEqual(visitadas[0], "https://www.gutenberg.org/ebooks/23400.txt.utf-8")
         self.assertIn("2/3/4/0/23400/23400-0.txt", visitadas[-1])
+
+
+class Desempenho(unittest.TestCase):
+    def test_lotes_respeitam_tamanho(self):
+        envios = []
+        db = bc.Supabase("https://x.supabase.co", "k")
+        db._req = lambda metodo, caminho, corpo=None, prefer="": envios.append(len(corpo))
+        linhas = [{"texto": "a" * 1000} for _ in range(10)]
+        db.upsert_lotes("capitulos", linhas, "livro_id,ordem", max_bytes=3500)
+        self.assertEqual(sum(envios), 10)
+        self.assertTrue(all(n <= 3 for n in envios))
+
+    def test_metadados_em_lote_uma_consulta(self):
+        consultas = []
+        def falso(params=None, url=None):
+            consultas.append(params)
+            return {"results": [{"id": int(i)} for i in params["ids"].split(",")], "next": None}
+        with mock.patch.object(bc, "gutendex", side_effect=falso):
+            meta = bc.metadados_em_lote(list(range(1, 41)))
+        self.assertEqual(len(meta), 40)
+        self.assertEqual(len(consultas), 2)  # 32 + 8
+
+    def test_pula_ja_carregado_e_so_publica(self):
+        class DB:
+            def __init__(self): self.patches = []
+            def get(self, caminho): return [{"id": 7, "fonte_id": "55752", "status": "rascunho", "capitulos_qtd": 3}]
+            def patch(self, tabela, filtro, valores): self.patches.append(valores)
+        db = DB()
+        args = mock.Mock(forcar=False, publicar=True, paralelo=2, ids=[55752], relatorio="/tmp/rel_teste.csv")
+        with mock.patch.object(bc, "Supabase", return_value=db), \
+             mock.patch.dict("os.environ", {"SUPABASE_URL": "u", "SUPABASE_SERVICE_ROLE_KEY": "k"}), \
+             mock.patch.object(bc, "carregar_livro") as carregar, \
+             mock.patch.object(bc, "metadados_em_lote", return_value={}):
+            bc.cmd_carregar(args)
+        carregar.assert_not_called()
+        self.assertEqual(db.patches, [{"status": "publicado"}])
 
 
 if __name__ == "__main__":
