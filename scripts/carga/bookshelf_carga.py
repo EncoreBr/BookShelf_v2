@@ -47,11 +47,11 @@ USER_AGENT = "BookShelf-carga/1.0 (projeto pessoal; acervo em dominio publico)"
 
 # ---------------------------------------------------------------- HTTP
 
-def _get(url: str, tentativas: int = 4) -> bytes:
+def _get(url: str, tentativas: int = 4, timeout: int = 60) -> bytes:
     for i in range(tentativas):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.read()
         except (urllib.error.URLError, TimeoutError) as e:
             if i == tentativas - 1:
@@ -156,6 +156,43 @@ def url_texto(livro: dict) -> str | None:
     return None
 
 
+ESPELHOS = (
+    "http://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/",
+    "http://mirrors.xmission.com/gutenberg/",
+    "https://gutenberg.pglaf.org/",
+)
+
+
+def urls_candidatas(livro: dict, gid: int) -> list[str]:
+    """URL do Gutendex primeiro; depois os espelhos oficiais (o site principal sai do ar às vezes)."""
+    s = str(gid)
+    pasta = "/".join(s[:-1]) + "/" + s if len(s) > 1 else s
+    urls = [u] if (u := url_texto(livro)) else []
+    for espelho in ESPELHOS:
+        for nome in (f"{gid}-0.txt", f"{gid}.txt", f"{gid}-8.txt"):
+            urls.append(f"{espelho}{pasta}/{nome}")
+    return urls
+
+
+def decodificar(dados: bytes) -> str:
+    for enc in ("utf-8-sig", "iso-8859-1"):
+        try:
+            return dados.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return dados.decode("utf-8", errors="replace")
+
+
+def baixar_texto(livro: dict, gid: int) -> str:
+    ultimo = None
+    for url in urls_candidatas(livro, gid):
+        try:
+            return decodificar(_get(url, tentativas=1, timeout=20))
+        except Exception as e:  # tenta o próximo endereço
+            ultimo = e
+    raise RuntimeError(f"texto indisponível em todos os espelhos ({ultimo})")
+
+
 # ---------------------------------------------------------------- Supabase (PostgREST)
 
 class Supabase:
@@ -247,11 +284,7 @@ def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool) -> dict:
     if not meta:
         return {"id": gid, "resultado": "não encontrado no Gutendex"}
     l = meta[0]
-    url = url_texto(l)
-    if not url:
-        return {"id": gid, "titulo": l["title"], "resultado": "sem texto puro"}
-
-    original = limpar_gutenberg(_get(url).decode("utf-8", errors="replace"))
+    original = limpar_gutenberg(baixar_texto(l, gid))
     titulo = l["title"].split(";")[0].split(":")[0].strip()
     subtitulo = l["title"][len(titulo):].lstrip(":; ").strip() or None
     caps_orig = separar_capitulos(original, titulo)
