@@ -579,6 +579,28 @@ def cmd_previa_contos(args) -> None:
             print(f"   - {t[:60]} · {n} palavras · ≈{max(1, -(-n // 200))} min")
 
 
+def cmd_trilhas(args) -> None:
+    """Grava as trilhas de trilhas.json. Livros são referidos pelo fonte_id do Gutenberg
+    (um conto é '<id da coletânea>#<ordem>'). Uma trilha só aparece se publicada."""
+    url, chave = os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not chave:
+        sys.exit("Defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY.")
+    db = Supabase(url, chave)
+    for t in json.loads(Path(args.arquivo).read_text(encoding="utf-8")):
+        trilha = db.upsert("trilhas", [{k: t[k] for k in ("slug", "titulo", "descricao", "ordem", "publicada")}], "slug")[0]
+        refs = ",".join(f'"{f}"' for f in t["livros"])
+        achados = {r["fonte_id"]: r for r in db.get(
+            f"livros?select=id,fonte_id,titulo,status&fonte=eq.gutenberg&fonte_id=in.({urllib.parse.quote(refs)})") or []}
+        faltam = [f for f in t["livros"] if f not in achados]
+        if faltam:
+            print(f"! {t['slug']}: livros não encontrados {faltam}; trilha não atualizada")
+            continue
+        db._req("DELETE", f"trilhas_livros?trilha_id=eq.{trilha['id']}", prefer="return=minimal")
+        db.upsert_lotes("trilhas_livros", [{"trilha_id": trilha["id"], "livro_id": achados[f]["id"], "ordem": i}
+                                           for i, f in enumerate(t["livros"], start=1)], "trilha_id,livro_id")
+        print(f"{t['slug']}: " + " → ".join(achados[f]["titulo"] for f in t["livros"]))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -601,6 +623,9 @@ def main() -> None:
     v.add_argument("--ids", type=int, nargs="*")
     v.add_argument("--aprovados", default=str(AQUI / "livros_aprovados.txt"))
     v.set_defaults(func=cmd_previa_contos)
+    tr = sub.add_parser("trilhas", help="grava as trilhas de trilhas.json")
+    tr.add_argument("--arquivo", default=str(AQUI / "trilhas.json"))
+    tr.set_defaults(func=cmd_trilhas)
     args = p.parse_args()
     args.func(args)
 
