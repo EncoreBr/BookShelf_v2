@@ -181,7 +181,7 @@ class Contos(unittest.TestCase):
     def test_separa_contos_por_titulo_em_maiusculas(self):
         t = ("Sumario curto.\n\nA CARTOMANTE\n\n" + "Hamlet observa a Horacio. " * 120 +
              "\n\nI\n\nContinua. " + "palavra " * 50 + "\n\nMISSA DO GALO\n\n" + "Nunca pude entender. " * 120)
-        contos = bc.separar_contos(t)
+        contos = bc.separar_contos(t, minimo_palavras=300)
         self.assertEqual([c[0] for c in contos], ["A Cartomante", "Missa do Galo"])
         self.assertIn("Continua", contos[0][1])  # numeral romano interno não vira conto
 
