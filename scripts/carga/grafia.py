@@ -163,7 +163,19 @@ _REGRAS_OPCIONAIS = [
     (re.compile(r"ue(?=s$)"), "ui"),                # azues → azuis
     (re.compile(r"ch(?=[ei])"), "qu"),              # orchestra → orquestra
     (re.compile(r"xh"), "x"),                       # exhortar → exortar
-    (re.compile(r"m(?=[sdtcfgzv])"), "n"),          # comsigo → consigo, bemdita → bendita
+    (re.compile(r"m(?=[sdtcfgzvq])"), "n"),         # comsigo, bemdita, emquanto → enquanto
+    (re.compile(r"éo(?=s?$)"), "éu"),               # céo, chapéo, véo, réo
+    (re.compile(r"éa(?=s?$)"), "eia"),              # idéa, assembléa
+    (re.compile(r"(?<=[dt])ea(?=nt)"), "ia"),       # deante, adeante
+    (re.compile(r"g(?=[ei])"), "j"),                # magestade, engeitado, geito
+    (re.compile(r"(?<=[aeiou]n)c(?=[ie])"), "s"),   # anciedade → ansiedade
+    (re.compile(r"(?<=[aeiou]n)ç"), "s"),           # cançado → cansado
+    (re.compile(r"^ex(?=[tcp][^h])"), "es"),        # extrangeiro, expectaculo
+    (re.compile(r"(?<=[aeiou])s(?=[aeiou])"), "ss"),# proseguir → prosseguir
+    (re.compile(r"cc(?=r)"), "c"),                  # accrescentou
+    (re.compile(r"^desh"), "des"),                  # deshonra
+    (re.compile(r"an$"), "ã"),                      # irman, manhan
+    (re.compile(r"ans$"), "ãs"),                    # irmans
     (re.compile(r"(?<=[aeiou])c(?=[ei])"), "ss"),   # socegar → sossegar
     (re.compile(r"^s(?=[ei])"), "c"),               # setim → cetim
     (re.compile(r"oe(?=s?$)"), "oi"),               # heroe
@@ -247,7 +259,12 @@ EXCECOES = {
     "occorrer": "ocorrer", "quiz": "quis", "poz": "pôs", "fez": "fez", "vez": "vez",
     "dous": "dois", "cousa": "coisa", "cousas": "coisas", "doudo": "doido", "louro": "louro",
     "hespanhol": "espanhol", "hespanha": "Espanha", "logar": "lugar", "logares": "lugares",
-    "assucar": "açúcar", "ha": "há", "tres": "três", "té": "até", "egreja": "igreja", "egrejas": "igrejas", "deos": "deus", "braz": "brás", "papeis": "papéis",
+    "assucar": "açúcar", "ha": "há", "tres": "três", "té": "até",
+    "cincoenta": "cinquenta", "peor": "pior", "peores": "piores", "teem": "têm", "têem": "têm",
+    "vossê": "você", "vossês": "vocês", "poude": "pôde", "snr": "sr", "snrs": "srs",
+    "despois": "depois", "comquanto": "conquanto", "porfim": "por fim", "aopé": "ao pé",
+    "elrei": "el-rei", "sósinho": "sozinho", "sósinha": "sozinha", "egoa": "égua", "egoas": "éguas",
+    "agoa": "água", "agoas": "águas", "ágoa": "água", "ágoas": "águas", "manhãa": "manhã", "egreja": "igreja", "egrejas": "igrejas", "deos": "deus", "braz": "brás", "papeis": "papéis",
 }
 
 
@@ -355,6 +372,8 @@ _JUNTAR = {
 }
 _DE_ARTIGO = {"um", "uma", "uns", "umas"}
 _ELISAO = re.compile(r"\b([dDnN])['’]([A-Za-zÀ-ÿ]+)")
+_ELISAO_PRONOME = re.compile(r"\b([Ll])h['’](?=[oa]s?\b)")          # lh'o → lho (lhe + o)
+_ELISAO_OUTR = re.compile(r"\b([Oo])utr['’](?=[A-Za-zÀ-ÿ])")        # outr'hora → outrora
 _CRASE = re.compile(r"(?<![A-Za-zÀ-ÿ])([áÁ])(s?)(?![A-Za-zÀ-ÿ])")
 
 
@@ -409,7 +428,9 @@ def _token(m: re.Match) -> str:
 
 def atualizar(texto: str) -> str:
     """Devolve o texto na grafia atualizada."""
-    t = _ELISAO.sub(_elisao, texto)
+    t = _ELISAO_PRONOME.sub(lambda m: m.group(1) + "h", texto)
+    t = _ELISAO_OUTR.sub(lambda m: m.group(1) + "utr", t)
+    t = _ELISAO.sub(_elisao, t)
     t = _CRASE.sub(lambda m: ("À" if m.group(1) == "Á" else "à") + m.group(2), t)
     return _TOKEN.sub(_token, t)
 
