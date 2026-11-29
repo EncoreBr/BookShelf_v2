@@ -13,6 +13,13 @@ on:
         description: Tentar publicar (o banco retém o que não está em domínio público)
         type: boolean
         default: false
+      forcar:
+        description: Reprocessar livros que já estão no banco
+        type: boolean
+        default: false
+      paralelo:
+        description: Livros ao mesmo tempo
+        default: "4"
   push:
     branches: [main]
     paths:
@@ -25,7 +32,7 @@ concurrency:
 jobs:
   carga:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     environment: producao
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -45,6 +52,8 @@ jobs:
           ARGS=""
           if [ -n "$IDS" ]; then ARGS="--ids $IDS"; fi
           if [ "${{ inputs.publicar }}" = "true" ]; then ARGS="$ARGS --publicar"; fi
+          if [ "${{ inputs.forcar }}" = "true" ]; then ARGS="$ARGS --forcar"; fi
+          ARGS="$ARGS --paralelo ${{ inputs.paralelo || '4' }}"
           python bookshelf_carga.py carregar $ARGS --relatorio relatorio_carga.csv
       - uses: actions/upload-artifact@v4
         if: always()

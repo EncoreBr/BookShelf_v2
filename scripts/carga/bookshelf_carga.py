@@ -19,6 +19,10 @@ Exemplos:
   python bookshelf_carga.py candidatos --limite 300 --saida candidatos.csv
   python bookshelf_carga.py carregar --aprovados livros_aprovados.txt --publicar
   python bookshelf_carga.py carregar --ids 55752 54829
+  python bookshelf_carga.py carregar --paralelo 6 --forcar
+
+Desempenho: metadados em lote no Gutendex, capítulos gravados em lote, vários livros
+ao mesmo tempo (--paralelo) e livros já carregados pulados (use --forcar para refazer).
 """
 from __future__ import annotations
 
@@ -29,7 +33,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -163,14 +169,29 @@ ESPELHOS = (
 )
 
 
+_ESPELHO_BOM: list[str] = []          # o último endereço que funcionou vai para a frente
+_TRAVA_ESPELHO = threading.Lock()
+
+
+def _origem(url: str) -> str:
+    for e in ESPELHOS:
+        if url.startswith(e):
+            return e
+    return "gutendex"
+
+
 def urls_candidatas(livro: dict, gid: int) -> list[str]:
-    """URL do Gutendex primeiro; depois os espelhos oficiais (o site principal sai do ar às vezes)."""
+    """Espelho que funcionou por último primeiro; depois URL do Gutendex e os demais espelhos."""
     s = str(gid)
     pasta = "/".join(s[:-1]) + "/" + s if len(s) > 1 else s
     urls = [u] if (u := url_texto(livro)) else []
     for espelho in ESPELHOS:
         for nome in (f"{gid}-0.txt", f"{gid}.txt", f"{gid}-8.txt"):
             urls.append(f"{espelho}{pasta}/{nome}")
+    with _TRAVA_ESPELHO:
+        bom = _ESPELHO_BOM[0] if _ESPELHO_BOM else None
+    if bom:
+        urls.sort(key=lambda u: 0 if _origem(u) == bom else 1)
     return urls
 
 
@@ -187,7 +208,10 @@ def baixar_texto(livro: dict, gid: int) -> str:
     ultimo = None
     for url in urls_candidatas(livro, gid):
         try:
-            return decodificar(_get(url, tentativas=1, timeout=20))
+            texto = decodificar(_get(url, tentativas=1, timeout=15))
+            with _TRAVA_ESPELHO:
+                _ESPELHO_BOM[:] = [_origem(url)]
+            return texto
         except Exception as e:  # tenta o próximo endereço
             ultimo = e
     raise RuntimeError(f"texto indisponível em todos os espelhos ({ultimo})")
@@ -218,6 +242,22 @@ class Supabase:
     def upsert(self, tabela: str, linhas, conflito: str):
         return self._req("POST", f"{tabela}?on_conflict={conflito}", linhas,
                          "resolution=merge-duplicates,return=representation")
+
+    def get(self, caminho: str):
+        return self._req("GET", caminho, prefer="count=none")
+
+    def upsert_lotes(self, tabela: str, linhas: list, conflito: str, max_bytes: int = 3_000_000):
+        """Grava em poucas requisições, sem passar de ~3 MB por envio."""
+        lote, tamanho = [], 0
+        for linha in linhas:
+            n = len(json.dumps(linha))
+            if lote and tamanho + n > max_bytes:
+                self._req("POST", f"{tabela}?on_conflict={conflito}", lote, "resolution=merge-duplicates,return=minimal")
+                lote, tamanho = [], 0
+            lote.append(linha)
+            tamanho += n
+        if lote:
+            self._req("POST", f"{tabela}?on_conflict={conflito}", lote, "resolution=merge-duplicates,return=minimal")
 
     def patch(self, tabela: str, filtro: str, valores: dict):
         return self._req("PATCH", f"{tabela}?{filtro}", valores)
@@ -282,11 +322,55 @@ def ler_ids(args) -> list[int]:
     return ids
 
 
-def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool) -> dict:
-    meta = gutendex({"ids": gid})["results"]
-    if not meta:
-        return {"id": gid, "resultado": "não encontrado no Gutendex"}
-    l = meta[0]
+def metadados_em_lote(ids: list[int], tamanho: int = 32) -> dict[int, dict]:
+    """Uma consulta ao Gutendex a cada 32 livros, em vez de uma por livro."""
+    meta: dict[int, dict] = {}
+    for i in range(0, len(ids), tamanho):
+        bloco = ids[i:i + tamanho]
+        try:
+            dados = gutendex({"ids": ",".join(map(str, bloco))})
+            while True:
+                for l in dados["results"]:
+                    meta[l["id"]] = l
+                if not dados.get("next"):
+                    break
+                dados = gutendex(url=dados["next"])
+        except Exception as e:
+            print(f"  ! metadados em lote falharam ({e}); seguem livro a livro", file=sys.stderr)
+    return meta
+
+
+def ja_carregados(db: Supabase, ids: list[int]) -> dict[str, dict]:
+    """fonte_id -> {id, status} dos livros que já têm capítulos no banco."""
+    existentes: dict[str, dict] = {}
+    for i in range(0, len(ids), 100):
+        lista = ",".join(str(g) for g in ids[i:i + 100])
+        linhas = db.get(f"livros?select=id,fonte_id,status,capitulos_qtd&fonte=eq.gutenberg&fonte_id=in.({lista})") or []
+        for r in linhas:
+            if (r.get("capitulos_qtd") or 0) > 0:
+                existentes[r["fonte_id"]] = r
+    return existentes
+
+
+def publicar_ou_reter(db: Supabase, livro_id: int, publicar: bool) -> str:
+    try:
+        valores = {"status": "publicado"} if publicar else {"atualizado_em": dt.datetime.now(dt.timezone.utc).isoformat()}
+        db.patch("livros", f"id=eq.{livro_id}", valores)
+        return "publicado" if publicar else "rascunho"
+    except ErroBanco as e:
+        if "domínio público" in e.mensagem:
+            db.patch("livros", f"id=eq.{livro_id}", {"status": "retido"})
+            return "retido (fora do domínio público)"
+        raise
+
+
+def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool, meta: dict | None = None) -> dict:
+    l = meta
+    if l is None:
+        resultados = gutendex({"ids": gid})["results"]
+        if not resultados:
+            return {"id": gid, "resultado": "não encontrado no Gutendex"}
+        l = resultados[0]
     original = limpar_gutenberg(baixar_texto(l, gid))
     titulo = l["title"].split(";")[0].split(":")[0].strip()
     subtitulo = l["title"][len(titulo):].lstrip(":; ").strip() or None
@@ -321,25 +405,14 @@ def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool) -> dict:
     }], "fonte,fonte_id")[0]
 
     db.upsert("livros_autores", [{**v, "livro_id": livro["id"]} for v in vinculos], "livro_id,autor_id,papel")
-    for ordem, (t, atual_c, orig_c) in enumerate(caps, start=1):
-        db.upsert("capitulos", [{
-            "livro_id": livro["id"], "ordem": ordem, "titulo": t,
-            "texto_atual": atual_c, "texto_original": orig_c,
-            "palavras": len(medidas.palavras(atual_c)),
-        }], "livro_id,ordem")
+    db.upsert_lotes("capitulos", [{
+        "livro_id": livro["id"], "ordem": ordem, "titulo": t,
+        "texto_atual": atual_c, "texto_original": orig_c,
+        "palavras": len(medidas.palavras(atual_c)),
+    } for ordem, (t, atual_c, orig_c) in enumerate(caps, start=1)], "livro_id,ordem")
 
     # Recalcula o DP agora que os vínculos existem; publica se pedido
-    resultado = "rascunho"
-    try:
-        valores = {"status": "publicado"} if publicar else {"atualizado_em": dt.datetime.now(dt.timezone.utc).isoformat()}
-        db.patch("livros", f"id=eq.{livro['id']}", valores)
-        resultado = "publicado" if publicar else "rascunho"
-    except ErroBanco as e:
-        if "domínio público" in e.mensagem:
-            db.patch("livros", f"id=eq.{livro['id']}", {"status": "retido"})
-            resultado = "retido (fora do domínio público)"
-        else:
-            raise
+    resultado = publicar_ou_reter(db, livro["id"], publicar)
 
     return {"id": gid, "titulo": titulo, "resultado": resultado, "capitulos": len(caps),
             "palavras": n_palavras, "flesch_pt": fl, "nivel": medidas.nivel(fl, mpf, raro),
@@ -357,17 +430,39 @@ def cmd_carregar(args) -> None:
     ids = ler_ids(args)
     if not ids:
         sys.exit("Nenhum livro aprovado. Preencha livros_aprovados.txt ou use --ids.")
-    relatorio = []
-    for i, gid in enumerate(ids, start=1):
-        print(f"[{i}/{len(ids)}] Gutenberg {gid} …", flush=True)
+    inicio_total = time.monotonic()
+    existentes = {} if args.forcar else ja_carregados(db, ids)
+    meta = metadados_em_lote([g for g in ids if str(g) not in existentes])
+    print(f"{len(ids)} livros · {len(existentes)} já carregados · {len(meta)} metadados em lote · "
+          f"{args.paralelo} em paralelo", flush=True)
+
+    def um(gid: int) -> dict:
+        t0 = time.monotonic()
         try:
-            r = carregar_livro(db, gid, frequentes, args.publicar)
+            if str(gid) in existentes:
+                e = existentes[str(gid)]
+                if args.publicar and e["status"] != "publicado":
+                    r = {"id": gid, "resultado": "já carregado → " + publicar_ou_reter(db, e["id"], True)}
+                else:
+                    r = {"id": gid, "resultado": f"já carregado ({e['status']})"}
+            else:
+                r = carregar_livro(db, gid, frequentes, args.publicar, meta.get(gid))
         except Exception as e:  # um livro com problema não derruba a carga
             r = {"id": gid, "resultado": f"erro: {e}"}
-        print("   ", r.get("titulo", ""), "→", r["resultado"])
-        relatorio.append(r)
-        time.sleep(1)
-    campos = ["id", "titulo", "resultado", "capitulos", "palavras", "flesch_pt", "nivel", "grafia_alterada_pct"]
+        r["segundos"] = round(time.monotonic() - t0, 1)
+        return r
+
+    relatorio = []
+    with ThreadPoolExecutor(max_workers=max(1, args.paralelo)) as pool:
+        futuros = {pool.submit(um, gid): gid for gid in ids}
+        for i, f in enumerate(as_completed(futuros), start=1):
+            r = f.result()
+            print(f"[{i}/{len(ids)}] {r['id']} {r.get('titulo', '')} → {r['resultado']} ({r['segundos']}s)", flush=True)
+            relatorio.append(r)
+    ordem = {g: i for i, g in enumerate(ids)}
+    relatorio.sort(key=lambda r: ordem.get(r["id"], 0))
+    print(f"Tempo total: {round(time.monotonic() - inicio_total)}s")
+    campos = ["id", "titulo", "resultado", "capitulos", "palavras", "flesch_pt", "nivel", "grafia_alterada_pct", "segundos"]
     with open(args.relatorio, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=campos, extrasaction="ignore")
         w.writeheader()
@@ -390,6 +485,8 @@ def main() -> None:
     k.add_argument("--aprovados", default=str(AQUI / "livros_aprovados.txt"))
     k.add_argument("--publicar", action="store_true")
     k.add_argument("--relatorio", default="relatorio_carga.csv")
+    k.add_argument("--paralelo", type=int, default=4, help="livros ao mesmo tempo (padrão 4)")
+    k.add_argument("--forcar", action="store_true", help="reprocessa livros que já estão no banco")
     k.set_defaults(func=cmd_carregar)
     args = p.parse_args()
     args.func(args)
