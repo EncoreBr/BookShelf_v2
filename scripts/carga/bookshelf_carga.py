@@ -539,6 +539,8 @@ def cmd_carregar(args) -> None:
         for i, f in enumerate(as_completed(futuros), start=1):
             r = f.result()
             print(f"[{i}/{len(ids)}] {r['id']} {r.get('titulo', '')} → {r['resultado']} ({r['segundos']}s)", flush=True)
+            if r.get("grafia_pendentes"):
+                print(f"      grafia: {r.get('fora_dicionario_pct')}% fora do dicionário · {r['grafia_pendentes']}", flush=True)
             relatorio.append(r)
     ordem = {g: i for i, g in enumerate(ids)}
     relatorio.sort(key=lambda r: ordem.get(r["id"], 0))

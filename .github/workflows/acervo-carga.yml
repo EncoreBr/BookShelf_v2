@@ -55,8 +55,10 @@ jobs:
         id: lexico
         uses: actions/cache@v4
         with:
-          path: scripts/carga/.cache/lexico_pt.txt
-          key: lexico-pt-v1-${{ hashFiles('scripts/carga/lexico.py') }}
+          path: |
+            scripts/carga/.cache/lexico_pt.txt
+            scripts/carga/.cache/frequencias_pt.txt
+          key: lexico-pt-v2-${{ hashFiles('scripts/carga/lexico.py') }}
       - name: Gerar dicionário da grafia
         if: steps.lexico.outputs.cache-hit != 'true'
         run: |
@@ -64,6 +66,10 @@ jobs:
           git -C /tmp/dic sparse-checkout set pt_BR
           mkdir -p scripts/carga/.cache
           python scripts/carga/lexico.py /tmp/dic/pt_BR/pt_BR.dic /tmp/dic/pt_BR/pt_BR.aff scripts/carga/.cache/lexico_pt.txt
+          # Frequência de uso do português brasileiro (FrequencyWords, MIT; dados OpenSubtitles 2018)
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/hermitdave/FrequencyWords /tmp/freq
+          git -C /tmp/freq sparse-checkout set content/2018/pt_br
+          cp /tmp/freq/content/2018/pt_br/pt_br_full.txt scripts/carga/.cache/frequencias_pt.txt
       - name: Reter livros
         if: ${{ inputs.reter != '' && inputs.reter != null }}
         working-directory: scripts/carga
