@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       acao:
-        description: estimar (não chama a IA) ou gerar
+        description: estimar (não chama a IA), gerar ou modelos (lista os modelos Gemini da chave)
         type: choice
-        options: [estimar, gerar]
+        options: [estimar, gerar, modelos]
         default: estimar
       livros:
         description: Slugs separados por espaço (vazio = todos os publicados)
@@ -35,7 +35,10 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      # Gemini gratuito (Google AI Studio) tem prioridade; Claude é a alternativa paga
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      REVISOR_MODELO: ${{ vars.REVISOR_MODELO }}
       LIVROS: ${{ inputs.livros }}
     steps:
       - uses: actions/checkout@v4
@@ -51,4 +54,4 @@ jobs:
           ARGS="--limite ${{ inputs.limite || '20' }}"
           if [ -n "$LIVROS" ]; then ARGS="$ARGS --livros $LIVROS"; fi
           if [ "${{ inputs.refazer }}" = "true" ]; then ARGS="$ARGS --refazer"; fi
-          python revisor.py ${{ inputs.acao }} $ARGS
+          if [ "${{ inputs.acao }}" = "modelos" ]; then python revisor.py modelos; else python revisor.py ${{ inputs.acao }} $ARGS; fi

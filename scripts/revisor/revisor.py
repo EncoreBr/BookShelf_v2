@@ -8,7 +8,12 @@ Uso:
   python revisor.py estimar [--livros slug ...]          # quantos capítulos e custo aproximado, sem chamar a IA
   python revisor.py gerar   [--livros slug ...] [--limite N] [--paralelo 3] [--refazer]
 
-Variáveis: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, ANTHROPIC_API_KEY, REVISOR_MODELO (opcional).
+  python revisor.py modelos                              # modelos Gemini disponíveis na sua chave
+
+Variáveis: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY e uma chave de IA:
+  GEMINI_API_KEY    (Google AI Studio, nível gratuito; usado se existir)
+  ANTHROPIC_API_KEY (Claude, pago)
+REVISOR_MODELO escolhe o modelo; sem ela, o Gemini usa o Flash mais novo da sua chave.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -31,7 +37,8 @@ from bookshelf_carga import Supabase  # noqa: E402
 AQUI = Path(__file__).resolve().parent
 PROMPT_ARQUIVO = AQUI / "prompt_revisor.md"
 PROMPT_VERSAO = "v1"
-MODELO_PADRAO = "claude-sonnet-5-5"
+MODELO_CLAUDE = "claude-sonnet-5-5"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/"
 MAX_GLOSSARIO, MAX_DIFICULDADES = 15, 6
 MAX_CARACTERES = 120_000  # capítulos maiores são cortados (e avisados) para caber numa chamada
 # preço aproximado por milhão de tokens (entrada, saída) só para a estimativa; confira a tabela atual
@@ -159,6 +166,85 @@ def chamar_claude(sistema: str, usuario: str, modelo: str, chave: str, max_token
     raise RuntimeError("API indisponível")
 
 
+# ------------------------------------------------------------------ Gemini (Google AI Studio, nível gratuito)
+
+class Ritmo:
+    """Respeita o limite de requisições por minuto do nível gratuito."""
+    def __init__(self, por_minuto: int):
+        self.intervalo = 60.0 / max(1, por_minuto)
+        self.proxima = 0.0
+        self.trava = threading.Lock()
+
+    def esperar(self) -> None:
+        with self.trava:
+            agora = time.monotonic()
+            espera = self.proxima - agora
+            self.proxima = max(agora, self.proxima) + self.intervalo
+        if espera > 0:
+            time.sleep(espera)
+
+
+class CotaEsgotada(RuntimeError):
+    pass
+
+
+def _gemini_req(caminho: str, chave: str, corpo: dict | None = None) -> dict:
+    req = urllib.request.Request(GEMINI_URL + caminho, method="POST" if corpo is not None else "GET",
+                                 data=json.dumps(corpo).encode() if corpo is not None else None,
+                                 headers={"x-goog-api-key": chave, "content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        return json.loads(r.read())
+
+
+def modelos_gemini(chave: str) -> list[str]:
+    nomes, token = [], ""
+    while True:
+        dados = _gemini_req("models?pageSize=200" + (f"&pageToken={token}" if token else ""), chave)
+        for m in dados.get("models", []):
+            if "generateContent" in m.get("supportedGenerationMethods", []):
+                nomes.append(m["name"].removeprefix("models/"))
+        token = dados.get("nextPageToken", "")
+        if not token:
+            return nomes
+
+
+def escolher_flash(nomes: list[str]) -> str | None:
+    """O Flash estável mais novo (sem lite, prévia, imagem, voz ou "latest")."""
+    def versao(nome: str) -> tuple:
+        return tuple(int(x) for x in re.findall(r"\d+", nome.split("-flash")[0]))
+    candidatos = [n for n in nomes if re.fullmatch(r"gemini-[\d.]+-flash", n)]
+    return max(candidatos, key=versao) if candidatos else None
+
+
+def chamar_gemini(sistema: str, usuario: str, modelo: str, chave: str, max_tokens: int, ritmo: Ritmo) -> tuple[str, dict]:
+    corpo = {
+        "systemInstruction": {"parts": [{"text": sistema}]},
+        "contents": [{"role": "user", "parts": [{"text": usuario}]}],
+        # o modelo "pensa" antes de responder e isso consome saída: folga generosa
+        "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": max_tokens + 8_000},
+    }
+    for tentativa in range(5):
+        ritmo.esperar()
+        try:
+            dados = _gemini_req(f"models/{modelo}:generateContent", chave, corpo)
+            cand = (dados.get("candidates") or [{}])[0]
+            texto = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []) if not p.get("thought"))
+            if not texto:
+                raise ValueError(f"resposta vazia ({cand.get('finishReason', 'sem motivo')})")
+            uso = dados.get("usageMetadata", {})
+            return texto, {"input_tokens": uso.get("promptTokenCount", 0),
+                           "output_tokens": uso.get("candidatesTokenCount", 0) + uso.get("thoughtsTokenCount", 0)}
+        except urllib.error.HTTPError as e:
+            corpo_erro = e.read().decode(errors="replace")[:400]
+            if e.code == 429 and ("PerDay" in corpo_erro or "per day" in corpo_erro.lower()):
+                raise CotaEsgotada("cota diária gratuita esgotada; rode de novo amanhã (renova à meia-noite do Pacífico)") from None
+            if e.code in (429, 500, 503) and tentativa < 4:
+                time.sleep(20 * (tentativa + 1))
+                continue
+            raise RuntimeError(f"Gemini {e.code}: {corpo_erro}") from None
+    raise RuntimeError("Gemini indisponível")
+
+
 # ------------------------------------------------------------------ banco
 
 def livros_alvo(db: Supabase, slugs: list[str]) -> list[dict]:
@@ -210,34 +296,52 @@ def cmd_estimar(args) -> None:
     entrada = sum(tokens_aprox(c["texto_atual"][:MAX_CARACTERES]) + sistema for _, c in itens)
     saida = sum(tokens_aprox(c["texto_atual"][:MAX_CARACTERES]) if l.get("nivel_linguagem") == 3 else 900
                 for l, c in itens)
-    custo = entrada / 1e6 * PRECO_MTOK[0] + saida / 1e6 * PRECO_MTOK[1]
     livros = sorted({l["titulo"] for l, _ in itens})
     print(f"{len(itens)} capítulos em {len(livros)} livros")
-    print(f"~{entrada:,} tokens de entrada, ~{saida:,} de saída · custo aproximado US$ {custo:.2f} (modelo {args.modelo})")
+    print(f"~{entrada:,} tokens de entrada, ~{saida:,} de saída")
+    if os.environ.get("GEMINI_API_KEY"):
+        print(f"Gemini, nível gratuito: sem custo. Uma requisição por capítulo; a {args.rpm} por minuto, "
+              f"~{len(itens) / args.rpm:.0f} min. Se a cota diária acabar, o restante fica para o dia seguinte.")
+    else:
+        custo = entrada / 1e6 * PRECO_MTOK[0] + saida / 1e6 * PRECO_MTOK[1]
+        print(f"Claude: custo aproximado US$ {custo:.2f} (modelo {args.modelo or MODELO_CLAUDE})")
     for t in livros:
         print("  -", t)
 
 
 def cmd_gerar(args) -> None:
     db = conectar()
-    chave = os.environ.get("ANTHROPIC_API_KEY")
-    if not chave:
-        sys.exit("Defina ANTHROPIC_API_KEY (segredo do GitHub).")
+    gemini, claude = os.environ.get("GEMINI_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
+    if gemini:
+        modelo = args.modelo or escolher_flash(modelos_gemini(gemini))
+        if not modelo:
+            sys.exit("Nenhum modelo Flash disponível nesta chave; rode 'modelos' e informe um em REVISOR_MODELO.")
+        ritmo = Ritmo(args.rpm)
+        chamar = lambda s, u, m: chamar_gemini(s, u, modelo, gemini, m, ritmo)  # noqa: E731
+    elif claude:
+        modelo = args.modelo or MODELO_CLAUDE
+        chamar = lambda s, u, m: chamar_claude(s, u, modelo, claude, m)  # noqa: E731
+    else:
+        sys.exit("Defina GEMINI_API_KEY (gratuita) ou ANTHROPIC_API_KEY nos segredos do GitHub.")
+    args.modelo = modelo
     sistema = prompt_sistema()
     itens = fila(db, args)
-    print(f"{len(itens)} capítulos na fila · modelo {args.modelo}", flush=True)
+    print(f"{len(itens)} capítulos na fila · modelo {modelo}", flush=True)
     totais = {"ok": 0, "erro": 0, "entrada": 0, "saida": 0, "descartes": 0}
+    parar = threading.Event()
 
     def um(livro: dict, cap: dict) -> str:
+        if parar.is_set():
+            return "pulado (cota esgotada)"
         nivel = livro.get("nivel_linguagem")
         texto = cap["texto_atual"]
         max_tokens = min(32_000, tokens_aprox(texto[:MAX_CARACTERES]) * 2 + 2_000) if nivel == 3 else 4_000
-        resposta, uso = chamar_claude(sistema, mensagem_usuario(livro, cap), args.modelo, chave, max_tokens)
+        resposta, uso = chamar(sistema, mensagem_usuario(livro, cap), max_tokens)
         try:
             limpo, descartes = validar(ler_json(resposta), texto, nivel)
         except ValueError:  # uma segunda chance com o lembrete do formato
-            resposta, uso2 = chamar_claude(sistema, mensagem_usuario(livro, cap) +
-                                           "\n\nResponda somente com o JSON do formato pedido.", args.modelo, chave, max_tokens)
+            resposta, uso2 = chamar(sistema, mensagem_usuario(livro, cap) +
+                                    "\n\nResponda somente com o JSON do formato pedido.", max_tokens)
             uso = {k: uso.get(k, 0) + uso2.get(k, 0) for k in ("input_tokens", "output_tokens")}
             limpo, descartes = validar(ler_json(resposta), texto, nivel)
         db.upsert("apoio_leitura", [{
@@ -259,28 +363,48 @@ def cmd_gerar(args) -> None:
             try:
                 print("ok ·", f.result(), flush=True)
                 totais["ok"] += 1
+            except CotaEsgotada as e:
+                if not parar.is_set():
+                    print(f"PAUSA · {e}", flush=True)
+                parar.set()
             except Exception as e:  # noqa: BLE001 — um capítulo com erro não para a fila
                 print(f"ERRO · {l['titulo']} · cap. {c['ordem']}: {e}", flush=True)
                 totais["erro"] += 1
-    custo = totais["entrada"] / 1e6 * PRECO_MTOK[0] + totais["saida"] / 1e6 * PRECO_MTOK[1]
+    custo = 0.0 if gemini else totais["entrada"] / 1e6 * PRECO_MTOK[0] + totais["saida"] / 1e6 * PRECO_MTOK[1]
     print(f"\nConcluído: {totais['ok']} ok, {totais['erro']} com erro · {totais['entrada']:,} tokens de entrada, "
           f"{totais['saida']:,} de saída (~US$ {custo:.2f}) · {totais['descartes']} itens descartados por não estarem no texto")
+    if parar.is_set():
+        print("Cota gratuita do dia acabou: os capítulos restantes entram na próxima rodada.")
     if totais["erro"]:
         sys.exit(1)
+
+
+def cmd_modelos(args) -> None:
+    chave = os.environ.get("GEMINI_API_KEY")
+    if not chave:
+        sys.exit("Defina GEMINI_API_KEY.")
+    nomes = modelos_gemini(chave)
+    for n in sorted(nomes):
+        print(n)
+    print(f"\nEscolhido por padrão: {escolher_flash(nomes)}")
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+    m = sub.add_parser("modelos")
+    m.set_defaults(livros=[], limite=0, refazer=False)
     for nome in ("estimar", "gerar"):
         s = sub.add_parser(nome)
         s.add_argument("--livros", nargs="*", default=[], help="slugs (vazio = todos os publicados)")
         s.add_argument("--limite", type=int, default=0, help="máximo de capítulos nesta rodada")
         s.add_argument("--refazer", action="store_true", help="gera de novo mesmo se já existe")
-        s.add_argument("--modelo", default=os.environ.get("REVISOR_MODELO") or MODELO_PADRAO)
-        s.add_argument("--paralelo", type=int, default=3)
+        s.add_argument("--modelo", default=os.environ.get("REVISOR_MODELO") or None)
+        s.add_argument("--paralelo", type=int, default=2)
+        s.add_argument("--rpm", type=int, default=int(os.environ.get("REVISOR_RPM") or 8),
+                       help="requisições por minuto no Gemini gratuito")
     args = p.parse_args()
-    {"estimar": cmd_estimar, "gerar": cmd_gerar}[args.cmd](args)
+    {"estimar": cmd_estimar, "gerar": cmd_gerar, "modelos": cmd_modelos}[args.cmd](args)
 
 
 if __name__ == "__main__":
