@@ -11,16 +11,16 @@
 23400
 40409
 # 22044  retido pelo PO em 29/11/2026: Índice cronológico da História do Brasil (não é leitura literária)
-33056
+33056 contos  # Histórias sem Data, Machado: 18 contos
 21406
 23145
 22015
 24919
 23687
-25537
+25537 contos  # Paisagens da China e do Japão, Wenceslau de Moraes: 16 textos
 26850
-31347
-57001
+31347 contos  # Contos, Eça de Queirós: 12 contos
+57001  # Papéis Avulsos: sem "contos" por ora; a prévia separa os capítulos de O Alienista como contos
 55682
 18220
 31971

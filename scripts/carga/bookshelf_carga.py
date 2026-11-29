@@ -161,7 +161,7 @@ _TITULO_CONTO = re.compile(
 _NAO_TITULO = re.compile(r"^(CAP[IÍ]TULO|CANTO|ACTO|ATO|PARTE|FIM|ÍNDICE|INDICE|NOTAS?)\b|^[IVXLC]+\.?$")
 
 
-def separar_contos(texto: str, minimo_palavras: int = 300) -> list[tuple[str, str]]:
+def separar_contos(texto: str, minimo_palavras: int = 800) -> list[tuple[str, str]]:
     """Divide uma coletânea em contos pelos títulos em maiúsculas.
     Trechos curtos demais (sumário, dedicatória) se juntam ao conto seguinte."""
     marcas = [m for m in _TITULO_CONTO.finditer(texto)
@@ -515,6 +515,10 @@ def cmd_carregar(args) -> None:
                     r = {"id": gid, "resultado": "já carregado → " + publicar_ou_reter(db, e["id"], True)}
                 else:
                     r = {"id": gid, "resultado": f"já carregado ({e['status']})"}
+                if args.publicar and gid in com_contos:  # os contos da coletânea também
+                    contos = db.get(f"livros?select=id,status&fonte=eq.gutenberg&fonte_id=like.{gid}%23*") or []
+                    feitos = [publicar_ou_reter(db, c["id"], True) for c in contos if c["status"] != "publicado"]
+                    r["resultado"] += f" · {len(feitos)} contos publicados"
             else:
                 r = carregar_livro(db, gid, frequentes, args.publicar, meta.get(gid), gid in com_contos)
         except Exception as e:  # um livro com problema não derruba a carga
