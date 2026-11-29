@@ -558,17 +558,18 @@ def cmd_previa_contos(args) -> None:
     ids = [gid for gid, marcas in ler_aprovados(Path(args.aprovados))] if not args.ids else args.ids
     meta = metadados_em_lote(ids)
     for gid in ids:
-        l = meta.get(gid)
-        if not l:
-            print(f"\n## {gid}: sem metadados")
-            continue
+        l = meta.get(gid) or {}  # sem Gutendex, baixa direto dos espelhos do Gutenberg
+        titulo = l.get("title", "(título pelo texto)")[:70]
         try:
-            texto = limpar_gutenberg(baixar_texto(l, gid))
+            bruto = baixar_texto(l, gid)
         except Exception as e:
-            print(f"\n## {gid} {l['title'][:60]}: erro {e}")
+            print(f"\n## {gid} {titulo}: erro {e}")
             continue
-        contos = separar_contos(texto)
-        print(f"\n## {gid} · {l['title'][:70]} · {len(contos)} contos")
+        if not l:
+            m = re.search(r"^Title:\s*(.+)$", bruto, re.M)
+            titulo = m.group(1).strip()[:70] if m else titulo
+        contos = separar_contos(limpar_gutenberg(bruto))
+        print(f"\n## {gid} · {titulo} · {len(contos)} contos")
         for t, c in contos[:40]:
             n = len(medidas.palavras(c))
             print(f"   - {t[:60]} · {n} palavras · ≈{max(1, -(-n // 200))} min")
