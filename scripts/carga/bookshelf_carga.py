@@ -501,8 +501,9 @@ def cmd_carregar(args) -> None:
     if not ids:
         sys.exit("Nenhum livro aprovado. Preencha livros_aprovados.txt ou use --ids.")
     inicio_total = time.monotonic()
-    if grafia.lexico() is not None:
-        print("Dicionário da grafia v2 carregado.", flush=True)
+    if grafia.lexico() is not None:  # carrega antes das threads
+        fq = grafia.frequencias()
+        print(f"Grafia: dicionário carregado; frequências {'carregadas' if fq else 'AUSENTES'}.", flush=True)
     com_contos = coletaneas(args)
     existentes = {} if args.forcar else ja_carregados(db, ids)
     # coletânea marcada cujos contos ainda não existem: precisa reprocessar
