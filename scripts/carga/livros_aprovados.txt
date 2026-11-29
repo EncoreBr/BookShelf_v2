@@ -1,3 +1,33 @@
 # Livros aprovados pelo PO para a carga (um id do Project Gutenberg por linha).
 # Gere a lista com: python bookshelf_carga.py candidatos  (ou o workflow "Acervo · candidatos")
 # e copie para cá o gutenberg_id dos aprovados. Texto depois de # é comentário.
+62383
+55752
+31552
+3333
+54829
+23400
+40409
+22044
+33056
+21406
+23145
+22015
+24919
+23687
+25537
+26850
+31347
+57001
+55682
+18220
+31971
+23203
+24401
+20874
+67740
+26777
+42942
+31509
+25925
+27725
