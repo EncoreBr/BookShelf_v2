@@ -161,6 +161,22 @@ _TITULO_CONTO = re.compile(
 _NAO_TITULO = re.compile(r"^(CAP[IÍ]TULO|CANTO|ACTO|ATO|PARTE|FIM|ÍNDICE|INDICE|NOTAS?)\b|^[IVXLC]+\.?$")
 
 
+_MINUSCULAS = {"a", "o", "as", "os", "e", "de", "do", "da", "dos", "das", "em", "no", "na", "nos", "nas",
+               "um", "uma", "uns", "umas", "por", "para", "com", "sem", "ao", "aos", "à", "às", "d'um", "d'uma"}
+
+
+def titulo_de_conto(bruto: str) -> str:
+    """Conectivos em minúscula, como nos títulos editoriais: 'OS DIABOS E OS VELHOS' → 'Os Diabos e os Velhos'."""
+    palavras = bruto.lower().split()
+    saida = []
+    for i, p in enumerate(palavras):
+        if i > 0 and p.strip(".,;:!?…") in _MINUSCULAS:
+            saida.append(p)
+        else:
+            saida.append(p[:1].upper() + p[1:])
+    return " ".join(saida)
+
+
 def separar_contos(texto: str, minimo_palavras: int = 800) -> list[tuple[str, str]]:
     """Divide uma coletânea em contos pelos títulos em maiúsculas.
     Trechos curtos demais (sumário, dedicatória) se juntam ao conto seguinte."""
@@ -174,7 +190,7 @@ def separar_contos(texto: str, minimo_palavras: int = 800) -> list[tuple[str, st
         if len(medidas.palavras(corpo)) < minimo_palavras:
             pendente = ""  # sumário/dedicatória: descarta o título, guarda nada
             continue
-        titulo = m.group(1).strip().title().replace(" De ", " de ").replace(" Do ", " do ").replace(" Da ", " da ")
+        titulo = titulo_de_conto(m.group(1).strip())
         contos.append((titulo, corpo))
     return contos
 

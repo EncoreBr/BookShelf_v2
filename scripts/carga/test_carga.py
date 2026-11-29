@@ -185,6 +185,11 @@ class Contos(unittest.TestCase):
         self.assertEqual([c[0] for c in contos], ["A Cartomante", "Missa do Galo"])
         self.assertIn("Continua", contos[0][1])  # numeral romano interno não vira conto
 
+    def test_titulo_de_conto_com_conectivos(self):
+        self.assertEqual(bc.titulo_de_conto("OS DIABOS E OS VELHOS"), "Os Diabos e os Velhos")
+        self.assertEqual(bc.titulo_de_conto("A SEGUNDA VIDA"), "A Segunda Vida")
+        self.assertEqual(bc.titulo_de_conto("O CAVALLO BRANCO DE NANKO"), "O Cavallo Branco de Nanko")
+
     def test_marca_contos_na_lista(self):
         import tempfile, pathlib
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
