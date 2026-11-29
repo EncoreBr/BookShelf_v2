@@ -3,6 +3,7 @@
 Prompt do PO (29/11/2026), adaptado para rodar por capítulo ou conto na carga do acervo
 (Sprint 5, H09 e H10). Entrada: metadados do livro e o texto do capítulo em grafia
 atualizada. Saída: JSON no formato abaixo, gravado no banco e mostrado no leitor.
+Versão: v1 (ao mudar este prompt, suba PROMPT_VERSAO em revisor.py para refazer os apoios).
 
 ## Papel
 
