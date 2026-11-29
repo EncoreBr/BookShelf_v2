@@ -30,3 +30,33 @@ jobs:
         run: supabase link --project-ref "$PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
       - name: Aplicar migrações
         run: supabase db push --remote --yes --password "$SUPABASE_DB_PASSWORD"
+      - name: Confirmar objetos solicitados (somente leitura)
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, urllib.request
+          query = """
+          select nome, exists (
+            select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and c.relname = x.nome and c.relkind::text = x.tipo
+          ) as existe
+          from (values ('autores','r'), ('livros','r'), ('livros_autores','r'),
+            ('capitulos','r'), ('categorias','r'), ('livros_categorias','r'),
+            ('trilhas','r'), ('trilhas_livros','r'), ('vitrine_livros','v')) x(nome,tipo)
+          union all
+          select nome, to_regprocedure(assinatura) is not null as existe
+          from (values ('buscar_livros','public.buscar_livros(text,smallint,integer)'),
+            ('is_admin','public.is_admin()')) x(nome,assinatura)
+          order by nome
+          """
+          request = urllib.request.Request(
+            'https://api.supabase.com/v1/projects/' + os.environ['PROJECT_REF'] + '/database/query',
+            data=json.dumps({'query': query, 'read_only': True}).encode(),
+            headers={'Authorization': 'Bearer ' + os.environ['SUPABASE_ACCESS_TOKEN'],
+                     'Content-Type': 'application/json'}, method='POST')
+          with urllib.request.urlopen(request, timeout=60) as response:
+            rows = json.load(response)
+          for row in rows:
+            print(row['nome'] + ': ' + ('EXISTE' if row['existe'] else 'AUSENTE'))
+          if len(rows) != 11 or any(row['existe'] is not True for row in rows):
+            raise SystemExit('A verificação não confirmou todos os 11 objetos.')
+          PYTHON
