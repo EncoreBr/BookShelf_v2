@@ -227,6 +227,22 @@ class GrafiaV2(unittest.TestCase):
         self.assertEqual(grafia.atualizar("Memorias Posthumas de Braz"), "Memórias Póstumas de Brás")
         self.assertEqual(grafia.atualizar("Historias Sem Data"), "Histórias Sem Data")
 
+    def test_v3_frequencia_e_enclise(self):
+        import tempfile
+        extra = ["pais", "pães", "consolar", "consolá", "deter", "detê", "si", "se", "enterrara", "enterrará", "Sá", "sã"]
+        f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+        f.write("\n".join(self.FORMAS + extra)); f.close()
+        grafia.usar_lexico(grafia.Lexico(f.name))
+        q = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+        q.write("pais 93390\npães 1441\nse 1000000\nsi 20000\nenterrará 50\nenterrara 4\n"); q.close()
+        grafia.usar_frequencias(grafia.Frequencias(q.name))
+        try:
+            self.assertEqual(grafia.atualizar("os paes"), "os pais")
+            self.assertEqual(grafia.atualizar("consolal-o e detel-a"), "consolá-lo e detê-la")
+            self.assertEqual(grafia.atualizar("a si; enterrara; de Sá"), "a si; enterrara; de Sá")
+        finally:
+            grafia.usar_frequencias(None)
+
     def test_excecoes_e_caixa(self):
         self.assertEqual(grafia.atualizar("Hontem. Mez. Singular Occurrencia."), "Ontem. Mês. Singular Ocorrência.")
 
