@@ -1,0 +1,54 @@
+name: Acervo · revisor de IA
+
+# Gera o apoio de leitura (glossário, trechos difíceis, contexto, síntese e, nos livros
+# densos, leitura facilitada) para os capítulos publicados que ainda não têm.
+# Comece com "estimar" para ver quantos capítulos e o custo aproximado.
+on:
+  workflow_dispatch:
+    inputs:
+      acao:
+        description: estimar (não chama a IA) ou gerar
+        type: choice
+        options: [estimar, gerar]
+        default: estimar
+      livros:
+        description: Slugs separados por espaço (vazio = todos os publicados)
+        required: false
+        default: ""
+      limite:
+        description: Máximo de capítulos nesta rodada (0 = sem limite)
+        default: "20"
+      refazer:
+        description: Gerar de novo mesmo os que já têm apoio
+        type: boolean
+        default: false
+
+concurrency:
+  group: acervo-revisor
+  cancel-in-progress: false
+
+jobs:
+  revisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: producao
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      LIVROS: ${{ inputs.livros }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Testes
+        working-directory: scripts/revisor
+        run: python -m unittest -v test_revisor
+      - name: Revisor
+        working-directory: scripts/revisor
+        run: |
+          ARGS="--limite ${{ inputs.limite || '20' }}"
+          if [ -n "$LIVROS" ]; then ARGS="$ARGS --livros $LIVROS"; fi
+          if [ "${{ inputs.refazer }}" = "true" ]; then ARGS="$ARGS --refazer"; fi
+          python revisor.py ${{ inputs.acao }} $ARGS
