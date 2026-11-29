@@ -1,0 +1,11 @@
+[
+  {
+    "slug": "machado-em-5-contos",
+    "titulo": "Machado em 5 contos",
+    "descricao": "Do conto mais curto ao mais longo de Histórias sem Data, para conhecer Machado sem medo.",
+    "ordem": 1,
+    "publicada": true,
+    "livros": ["33056#4", "33056#14", "33056#12", "33056#5", "33056#13"],
+    "_titulos": ["Cantiga de Esponsais", "Noite de Almirante", "Fulano", "Singular Ocorrência", "A Segunda Vida"]
+  }
+]

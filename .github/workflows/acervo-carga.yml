@@ -28,6 +28,7 @@ on:
     branches: [main]
     paths:
       - scripts/carga/livros_aprovados.txt
+      - scripts/carga/trilhas.json
 
 concurrency:
   group: acervo-carga
@@ -63,6 +64,9 @@ jobs:
           if [ "${{ inputs.forcar }}" = "true" ]; then ARGS="$ARGS --forcar"; fi
           ARGS="$ARGS --paralelo ${{ inputs.paralelo || '4' }}"
           python bookshelf_carga.py carregar $ARGS --relatorio relatorio_carga.csv
+      - name: Gravar trilhas
+        working-directory: scripts/carga
+        run: python bookshelf_carga.py trilhas
       - uses: actions/upload-artifact@v4
         if: always()
         with:
