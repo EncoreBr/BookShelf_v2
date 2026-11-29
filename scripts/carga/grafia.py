@@ -1,52 +1,212 @@
 """Grafia atualizada para textos em português anteriores ao Formulário Ortográfico de 1943.
 
 Regra do projeto (decisão do PO, 28/11/2026): o leitor mostra a grafia atualizada por
-padrão e guarda a original. Esta conversão é APROXIMADA: corrige os padrões mais
-frequentes (consoantes gregas, consoantes dobradas, y, h no meio da palavra e um
-dicionário de palavras comuns). Não mexe em acentuação nem em nomes próprios.
-O PO revisa uma amostra de cada livro antes de publicar.
+padrão e guarda a original.
+
+Versão 2 (29/11/2026), guiada por dicionário:
+  1. Junta as elisões antigas (n'um → num, d'aquelle → daquele) e corrige a crase antiga (á → à).
+  2. Para cada palavra que NÃO existe no português atual, gera variantes com as regras da
+     reforma (ph→f, th→t, y→i, consoantes dobradas e mudas, h no meio, ae→ai, z↔s, eo→eu…).
+  3. Aceita a primeira variante que existe no dicionário pt-BR (LibreOffice/VERO), recolocando
+     os acentos que o dicionário indica (caracteristicas → características).
+  4. Na dúvida (mais de uma forma possível), não mexe. Palavra que já existe hoje nunca muda.
+
+O dicionário expandido (≈10 milhões de formas) é gerado por `lexico.py` e lido de
+LEXICO_PT (variável de ambiente) ou de .cache/lexico_pt.txt. Sem ele, o módulo usa só as
+regras fixas da versão 1, menos precisas, e avisa.
 """
+from __future__ import annotations
+
+import os
 import re
+import sys
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
 
-# Palavras frequentes cuja forma antiga as regras abaixo não resolvem sozinhas.
-DICIONARIO = {
-    "hontem": "ontem", "sahir": "sair", "sahiu": "saiu", "sahia": "saía", "sahi": "saí",
-    "cahir": "cair", "cahiu": "caiu", "cahia": "caía", "prohibir": "proibir",
-    "prohibido": "proibido", "comprehender": "compreender", "comprehendeu": "compreendeu",
-    "comprehendo": "compreendo", "comprehensão": "compreensão", "Deos": "Deus",
-    "acto": "ato", "actos": "atos", "actor": "ator", "actriz": "atriz", "acção": "ação",
-    "acções": "ações", "director": "diretor", "directora": "diretora", "exacto": "exato",
-    "exactamente": "exatamente", "affecto": "afeto", "afecto": "afeto", "objecto": "objeto",
-    "projecto": "projeto", "aspecto": "aspecto", "respeito": "respeito", "fructo": "fruto",
-    "fructos": "frutos", "escripto": "escrito", "escriptor": "escritor", "assumpto": "assunto",
-    "prompto": "pronto", "promptamente": "prontamente", "baptismo": "batismo",
-    "baptizar": "batizar", "Egypto": "Egito", "egypcio": "egípcio", "sciencia": "ciência",
-    "scena": "cena", "scenas": "cenas", "sceptico": "cético", "annos": "anos", "anno": "ano",
-    "elle": "ele", "elles": "eles", "ella": "ela", "ellas": "elas", "aquelle": "aquele",
-    "aquella": "aquela", "aquelles": "aqueles", "aquellas": "aquelas", "daquelle": "daquele",
-    "daquella": "daquela", "naquelle": "naquele", "naquella": "naquela", "delle": "dele",
-    "della": "dela", "nelle": "nele", "nella": "nela", "bello": "belo", "bella": "bela",
-    "cavallo": "cavalo", "cabello": "cabelo", "cabellos": "cabelos", "fallar": "falar",
-    "fallou": "falou", "mez": "mês", "portuguez": "português", "inglez": "inglês",
-    "francez": "francês", "atraz": "atrás", "atravez": "através", "traz": "traz",
-    "voz": "voz", "paiz": "país", "logar": "lugar", "logares": "lugares",
-}
+AQUI = Path(__file__).resolve().parent
+_PALAVRA = re.compile(r"[A-Za-zÀ-ÿ]+")
 
-# Excecoes: palavras atuais que as regras estragariam.
-PRESERVAR = {"aspecto", "respeito", "pacto", "facto", "tacto", "traz", "voz"}
 
-_REGRAS = [
+def sem_acento(t: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+
+
+# ---------------------------------------------------------------- Dicionário
+
+class Lexico:
+    """Formas do português atual, indexadas pela forma minúscula sem acento."""
+
+    def __init__(self, caminho: Path):
+        self.por_chave: dict[str, str | tuple[str, ...]] = {}
+        with open(caminho, encoding="utf-8") as f:
+            for linha in f:
+                forma = linha.rstrip("\n")
+                if not forma or " " in forma:
+                    continue
+                chave = sem_acento(forma.lower())
+                atual = self.por_chave.get(chave)
+                if atual is None:
+                    self.por_chave[chave] = forma
+                elif isinstance(atual, str):
+                    if atual != forma:
+                        self.por_chave[chave] = (atual, forma)
+                elif forma not in atual:
+                    self.por_chave[chave] = atual + (forma,)
+
+    def formas(self, chave: str) -> tuple[str, ...]:
+        v = self.por_chave.get(chave)
+        return () if v is None else ((v,) if isinstance(v, str) else v)
+
+    def existe(self, palavra_minuscula: str) -> bool:
+        fs = self.formas(sem_acento(palavra_minuscula))
+        return any(f.lower() == palavra_minuscula for f in fs)
+
+
+_LEXICO: Lexico | None = None
+_LEXICO_TENTADO = False
+
+
+def lexico() -> Lexico | None:
+    global _LEXICO, _LEXICO_TENTADO
+    if not _LEXICO_TENTADO:
+        _LEXICO_TENTADO = True
+        caminho = Path(os.environ.get("LEXICO_PT", AQUI / ".cache" / "lexico_pt.txt"))
+        if caminho.exists():
+            _LEXICO = Lexico(caminho)
+        else:
+            print(f"Aviso: dicionário {caminho} ausente; grafia só com regras fixas (v1).", file=sys.stderr)
+    return _LEXICO
+
+
+def usar_lexico(lx: Lexico | None) -> None:
+    """Para testes: injeta um dicionário."""
+    global _LEXICO, _LEXICO_TENTADO
+    _LEXICO, _LEXICO_TENTADO = lx, True
+    _atualizar_minuscula.cache_clear()
+
+
+# ---------------------------------------------------------------- Regras da reforma
+
+# Cada regra é opcional; o dicionário decide qual combinação vale.
+_REGRAS_OPCIONAIS = [
     (re.compile(r"ph"), "f"),
     (re.compile(r"th"), "t"),
     (re.compile(r"rh"), "r"),
-    (re.compile(r"(?<=[a-zà-ü])y(?=[a-zà-ü])"), "i"),
-    (re.compile(r"(?<=[a-zà-ü])y\b"), "i"),
-    (re.compile(r"([bdfglmnpt])\1"), r"\1"),          # ll, mm, nn, tt, pp, ff, gg, dd, bb
-    (re.compile(r"cc(?=[aou])"), "c"),                # accommodar -> acomodar
-    (re.compile(r"(?<=[aeiou])h(?=[aeiou])"), ""),    # sahida -> saida (acento fica para revisao)
+    (re.compile(r"y"), "i"),
+    (re.compile(r"ch(?=[aou]|r|l)"), "c"),         # chimica, chronica, chlora
+    (re.compile(r"([bdfglmnpt])\1"), r"\1"),        # elle, annos, commum, apparecer
+    (re.compile(r"rr(?=[ei]n)"), "r"),              # occurrencia → ocorrência
+    (re.compile(r"mpt"), "nt"),                     # prompto → pronto
+    (re.compile(r"cc(?=[aouç])"), "c"),             # accommodar
+    (re.compile(r"cç"), "ç"),                       # acção
+    (re.compile(r"cc(?=[ei])"), "c"),               # occidental
+    (re.compile(r"c(?=t)"), ""),                    # acto, director
+    (re.compile(r"p(?=t)"), ""),                    # escripto, prompto
+    (re.compile(r"pç"), "ç"),                       # assumpção
+    (re.compile(r"m(?=n)"), ""),                    # damno, somno
+    (re.compile(r"g(?=m)"), ""),                    # augmentar
+    (re.compile(r"g(?=n)"), ""),                    # signal
+    (re.compile(r"^sc"), "c"),                      # sciencia, scena
+    (re.compile(r"(?<=[aeiouáéíóú])h(?=[aeiouáéíóú])"), ""),  # sahir, comprehender
+    (re.compile(r"^h(?=[aeiou])"), ""),             # hontem, hum
+    (re.compile(r"ae(?=s?$)"), "ai"),               # paradoxaes, vae, esponsaes
+    (re.compile(r"oe(?=s?$)"), "oi"),               # heroe
+    (re.compile(r"eo(?=s?$)"), "eu"),               # chapeo, judeo
+    (re.compile(r"z"), "s"),                        # paiz, paizagem, portuguez
+    (re.compile(r"(?<=[aeiou])s(?=[aeiou])"), "z"), # analysar → analisar (via y), quasi
+    (re.compile(r"i$"), "e"),                       # quasi → quase
+    (re.compile(r"u$"), "o"),                       # (raro) Gutenberg
+    (re.compile(r"x(?=c)"), ""),                    # exceptuar? (raro)
 ]
 
-_PALAVRA = re.compile(r"[A-Za-zÀ-ÿ]+")
+_MAX_VARIANTES = 200
+
+# Homógrafos: a forma sem acento existe hoje só como verbo raro (arvorar, reminiscenciar),
+# mas no texto antigo é quase sempre o substantivo acentuado.
+_PREFERIR_ACENTO = re.compile(
+    r"(encia|encias|ancia|ancias|oria|orias|icia|icias|ario|arios|aria|arias|orio|orios|"
+    r"eria|erias|uria|urias|ulo|ulos|ica|icas|ico|icos)$")
+_PREFERIR_ACENTO_PALAVRAS = {
+    "arvore", "arvores", "pagina", "paginas", "lagrima", "lagrimas", "musica", "musicas",
+    "duvida", "duvidas", "pratica", "praticas", "noticia", "noticias", "historia", "historias",
+    "gloria", "glorias", "memoria", "memorias", "materia", "materias", "camara", "camaras",
+    "lampada", "lampadas", "sabado", "sabados", "numero", "numeros", "ultimo", "ultima",
+    "ultimos", "ultimas", "proximo", "proxima", "unico", "unica", "publico", "publica",
+}
+
+
+def _acentuada(lx: "Lexico", p: str) -> str | None:
+    """Forma acentuada única com a mesma chave (para homógrafos com verbo raro)."""
+    cands = {f for f in lx.formas(sem_acento(p)) if f.lower() == f and f != p and sem_acento(f) == p}
+    return cands.pop() if len(cands) == 1 else None
+
+
+def _variantes(p: str) -> list[str]:
+    """Variantes em ordem de menos regras aplicadas para mais."""
+    vistas = {p}
+    camada = [p]
+    saida = []
+    for _ in range(4):  # até 4 regras combinadas
+        proxima = []
+        for v in camada:
+            for regra, troca in _REGRAS_OPCIONAIS:
+                n = regra.sub(troca, v)
+                if n != v and n not in vistas:
+                    vistas.add(n)
+                    proxima.append(n)
+                    saida.append(n)
+                    if len(saida) >= _MAX_VARIANTES:
+                        return saida
+        camada = proxima
+        if not camada:
+            break
+    return saida
+
+
+def _escolher(lx: Lexico, variante: str) -> str | None:
+    formas = lx.formas(sem_acento(variante))
+    minusculas = {f for f in formas if f.lower() == f}
+    if variante in minusculas:
+        return variante
+    candidatas = {f for f in minusculas if sem_acento(f) == sem_acento(variante)}
+    if len(candidatas) == 1:
+        return candidatas.pop()
+    return None
+
+
+# Casos que as regras não alcançam (troca de vogal, monossílabos ambíguos).
+EXCECOES = {
+    "mez": "mês", "mezes": "meses", "occurrencia": "ocorrência", "occurrencias": "ocorrências",
+    "occorrer": "ocorrer", "quiz": "quis", "poz": "pôs", "fez": "fez", "vez": "vez",
+    "dous": "dois", "cousa": "coisa", "cousas": "coisas", "doudo": "doido", "louro": "louro",
+    "hespanhol": "espanhol", "hespanha": "Espanha", "logar": "lugar", "logares": "lugares",
+    "assucar": "açúcar", "egreja": "igreja", "egrejas": "igrejas", "deos": "deus",
+}
+
+
+@lru_cache(maxsize=200_000)
+def _atualizar_minuscula(p: str) -> str | None:
+    if p in EXCECOES:
+        return EXCECOES[p]
+    lx = lexico()
+    if lx is None:
+        return None
+    if lx.existe(p):
+        if (p in _PREFERIR_ACENTO_PALAVRAS or _PREFERIR_ACENTO.search(p)) and (a := _acentuada(lx, p)):
+            return a
+        return p
+    # z final antigo vira s com acento (paiz → país, mez → mês, portuguez → português)
+    if p.endswith("z") and (a := _acentuada(lx, p[:-1] + "s")):
+        return a
+    # 1) só acento faltando (caracteristicas → características)
+    if (e := _escolher(lx, p)):
+        return e
+    # 2) regras da reforma + acento
+    for v in _variantes(p):
+        if (e := _escolher(lx, v)):
+            return e
+    return None
 
 
 def _casar_caixa(original: str, nova: str) -> str:
@@ -57,28 +217,72 @@ def _casar_caixa(original: str, nova: str) -> str:
     return nova
 
 
-def atualizar_palavra(p: str) -> str:
+def _nome_proprio(lx: Lexico, p: str) -> str | None:
+    """Nome próprio antigo que o dicionário conhece com maiúscula (Egypto → Egito)."""
     baixa = p.lower()
-    if baixa in PRESERVAR:
+    for v in [baixa] + _variantes(baixa):
+        formas = [f for f in lx.formas(sem_acento(v)) if f[:1].isupper() and f.lower() != f]
+        if len(formas) == 1:
+            return formas[0]
+    return None
+
+
+_INTOCAVEIS = {"à", "às", "À", "Às"}
+
+
+def atualizar_palavra(p: str) -> str:
+    if p in _INTOCAVEIS:
         return p
-    if p in DICIONARIO:
-        return DICIONARIO[p]
-    if baixa in DICIONARIO:
-        return _casar_caixa(p, DICIONARIO[baixa])
-    # Nome próprio (maiúscula no meio da frase) fica como está; o início de frase
-    # também, por segurança: a revisão do PO cobre esses casos.
+    lx = lexico()
+    if lx is None:
+        return _v1_palavra(p)
+    baixa = p.lower()
     if p[0].isupper():
-        return p
-    nova = baixa
-    for regra, troca in _REGRAS:
-        nova = regra.sub(troca, nova)
-    return nova if nova != baixa else p
+        if lx.existe(baixa) or any(f == p for f in lx.formas(sem_acento(baixa))):
+            return p
+        nova = _atualizar_minuscula(baixa)
+        if nova is not None:
+            return _casar_caixa(p, nova)
+        prop = _nome_proprio(lx, p)
+        return prop if prop else p
+    nova = _atualizar_minuscula(baixa)
+    return nova if nova is not None else p
+
+
+# ---------------------------------------------------------------- Elisões e crase
+
+_JUNTAR = {
+    "um": "num", "uma": "numa", "uns": "nuns", "umas": "numas",
+}
+_DE_ARTIGO = {"um", "uma", "uns", "umas"}
+_ELISAO = re.compile(r"\b([dDnN])['’]([A-Za-zÀ-ÿ]+)")
+_CRASE = re.compile(r"(?<![A-Za-zÀ-ÿ])([áÁ])(s?)(?![A-Za-zÀ-ÿ])")
+
+
+def _elisao(m: re.Match) -> str:
+    letra, resto = m.group(1), m.group(2)
+    baixa = resto.lower()
+    if letra in "nN" and baixa in _JUNTAR:
+        r = _JUNTAR[baixa]
+        return r.capitalize() if letra.isupper() else r
+    if letra in "dD" and baixa in _DE_ARTIGO:
+        return ("De " if letra.isupper() else "de ") + resto
+    junto = atualizar_palavra(letra + resto)
+    lx = lexico()
+    if lx is None or lx.existe(junto.lower()):
+        return junto
+    prep = {"d": "de", "n": "em"}[letra.lower()]
+    return (prep.capitalize() if letra.isupper() else prep) + " " + atualizar_palavra(resto)
 
 
 def atualizar(texto: str) -> str:
-    """Devolve o texto na grafia atualizada (aproximada)."""
-    return _PALAVRA.sub(lambda m: atualizar_palavra(m.group(0)), texto)
+    """Devolve o texto na grafia atualizada."""
+    t = _ELISAO.sub(_elisao, texto)
+    t = _CRASE.sub(lambda m: ("À" if m.group(1) == "Á" else "à") + m.group(2), t)
+    return _PALAVRA.sub(lambda m: atualizar_palavra(m.group(0)), t)
 
+
+# ---------------------------------------------------------------- Medidas de qualidade
 
 def taxa_de_mudanca(original: str, atualizado: str) -> float:
     """% de palavras alteradas: ajuda o PO a decidir quais livros revisar primeiro."""
@@ -86,3 +290,60 @@ def taxa_de_mudanca(original: str, atualizado: str) -> float:
     if not a:
         return 0.0
     return round(100 * sum(1 for x, y in zip(a, b) if x != y) / len(a), 2)
+
+
+def fora_do_dicionario(texto: str) -> float | None:
+    """% de palavras minúsculas que não existem no português atual (quanto menor, melhor)."""
+    lx = lexico()
+    if lx is None:
+        return None
+    ps = [p for p in _PALAVRA.findall(texto) if p[0].islower()]
+    if not ps:
+        return 0.0
+    return round(100 * sum(1 for p in ps if not lx.existe(p)) / len(ps), 2)
+
+
+def pendentes(texto: str, limite: int = 30) -> list[tuple[str, int]]:
+    """Palavras ainda fora do dicionário, mais frequentes primeiro: lista para o PO revisar."""
+    lx = lexico()
+    if lx is None:
+        return []
+    cont: dict[str, int] = {}
+    for p in _PALAVRA.findall(texto):
+        if p[0].islower() and not lx.existe(p):
+            cont[p] = cont.get(p, 0) + 1
+    return sorted(cont.items(), key=lambda x: -x[1])[:limite]
+
+
+# ---------------------------------------------------------------- Versão 1 (sem dicionário)
+
+DICIONARIO_V1 = {
+    "hontem": "ontem", "sahir": "sair", "sahiu": "saiu", "cahir": "cair", "prohibir": "proibir",
+    "comprehender": "compreender", "acto": "ato", "acção": "ação", "director": "diretor",
+    "exacto": "exato", "objecto": "objeto", "fructo": "fruto", "escripto": "escrito",
+    "assumpto": "assunto", "sciencia": "ciência", "scena": "cena", "annos": "anos", "anno": "ano",
+    "elle": "ele", "elles": "eles", "ella": "ela", "ellas": "elas", "aquelle": "aquele",
+    "aquella": "aquela", "delle": "dele", "della": "dela", "nelle": "nele", "nella": "nela",
+    "mez": "mês", "paiz": "país", "logar": "lugar", "vae": "vai",
+}
+_REGRAS_V1 = [
+    (re.compile(r"ph"), "f"), (re.compile(r"th"), "t"), (re.compile(r"rh"), "r"),
+    (re.compile(r"(?<=[a-zà-ü])y(?=[a-zà-ü])"), "i"), (re.compile(r"(?<=[a-zà-ü])y\b"), "i"),
+    (re.compile(r"([bdfglmnpt])\1"), r"\1"), (re.compile(r"cc(?=[aou])"), "c"),
+    (re.compile(r"(?<=[aeiou])h(?=[aeiou])"), ""),
+]
+PRESERVAR_V1 = {"aspecto", "respeito", "pacto", "facto", "tacto", "traz", "voz"}
+
+
+def _v1_palavra(p: str) -> str:
+    baixa = p.lower()
+    if baixa in PRESERVAR_V1:
+        return p
+    if baixa in DICIONARIO_V1:
+        return _casar_caixa(p, DICIONARIO_V1[baixa])
+    if p[0].isupper():
+        return p
+    nova = baixa
+    for regra, troca in _REGRAS_V1:
+        nova = regra.sub(troca, nova)
+    return nova if nova != baixa else p
