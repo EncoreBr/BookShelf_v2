@@ -154,6 +154,31 @@ def separar_capitulos(texto: str, titulo_livro: str) -> list[tuple[str, str]]:
     return caps or [(titulo_livro, texto.strip())]
 
 
+# Títulos de conto numa coletânea: linha curta toda em maiúsculas, entre linhas em branco,
+# que não seja numeral romano nem marca de capítulo.
+_TITULO_CONTO = re.compile(
+    r"(?:^|\n)[ \t]*\n[ \t]*([A-ZÀ-Ý][A-ZÀ-Ý0-9 ,.'’\-:!?ÇÃÕÉÊÍÓÔÚÂ]{2,70})[ \t]*\n[ \t]*\n")
+_NAO_TITULO = re.compile(r"^(CAP[IÍ]TULO|CANTO|ACTO|ATO|PARTE|FIM|ÍNDICE|INDICE|NOTAS?)\b|^[IVXLC]+\.?$")
+
+
+def separar_contos(texto: str, minimo_palavras: int = 300) -> list[tuple[str, str]]:
+    """Divide uma coletânea em contos pelos títulos em maiúsculas.
+    Trechos curtos demais (sumário, dedicatória) se juntam ao conto seguinte."""
+    marcas = [m for m in _TITULO_CONTO.finditer(texto)
+              if not _NAO_TITULO.match(m.group(1).strip()) and len(m.group(1).split()) <= 10]
+    contos: list[tuple[str, str]] = []
+    pendente = ""
+    for i, m in enumerate(marcas):
+        fim = marcas[i + 1].start() if i + 1 < len(marcas) else len(texto)
+        corpo = (pendente + "\n\n" + texto[m.end():fim]).strip() if pendente else texto[m.end():fim].strip()
+        if len(medidas.palavras(corpo)) < minimo_palavras:
+            pendente = ""  # sumário/dedicatória: descarta o título, guarda nada
+            continue
+        titulo = m.group(1).strip().title().replace(" De ", " de ").replace(" Do ", " do ").replace(" Da ", " da ")
+        contos.append((titulo, corpo))
+    return contos
+
+
 def url_texto(livro: dict) -> str | None:
     formatos = livro.get("formats", {})
     for chave in ("text/plain; charset=utf-8", "text/plain; charset=us-ascii", "text/plain"):
@@ -310,16 +335,27 @@ def cmd_candidatos(args) -> None:
     print("Marque os aprovados copiando o gutenberg_id para livros_aprovados.txt.")
 
 
-def ler_ids(args) -> list[int]:
-    if args.ids:
-        return args.ids
-    caminho = Path(args.aprovados)
-    ids = []
+def ler_aprovados(caminho: Path) -> list[tuple[int, set[str]]]:
+    """Cada linha: id do Gutenberg e marcas opcionais (ex.: '33056 contos')."""
+    itens = []
     for linha in caminho.read_text(encoding="utf-8").splitlines():
         linha = linha.split("#", 1)[0].strip()
         if linha:
-            ids.append(int(linha.split()[0]))
-    return ids
+            partes = linha.split()
+            itens.append((int(partes[0]), {p.lower() for p in partes[1:]}))
+    return itens
+
+
+def ler_ids(args) -> list[int]:
+    if args.ids:
+        return args.ids
+    return [gid for gid, _ in ler_aprovados(Path(args.aprovados))]
+
+
+def coletaneas(args) -> set[int]:
+    if getattr(args, "ids", None):
+        return set()
+    return {gid for gid, marcas in ler_aprovados(Path(args.aprovados)) if "contos" in marcas}
 
 
 def metadados_em_lote(ids: list[int], tamanho: int = 32) -> dict[int, dict]:
@@ -364,7 +400,32 @@ def publicar_ou_reter(db: Supabase, livro_id: int, publicar: bool) -> str:
         raise
 
 
-def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool, meta: dict | None = None) -> dict:
+def gravar_contos(db: Supabase, livro_id: int, gid: int, original: str, vinculos: list[dict],
+                  autor_nome: str, frequentes, publicar: bool) -> list[str]:
+    """Cada conto vira um livro próprio, ligado à coletânea, com um capítulo só."""
+    resultados = []
+    for n, (titulo_c, corpo_orig) in enumerate(separar_contos(original), start=1):
+        corpo = grafia.atualizar(corpo_orig)
+        n_pal = len(medidas.palavras(corpo))
+        fl, mpf = medidas.flesch_pt(corpo), medidas.media_palavras_frase(corpo)
+        raro = medidas.pct_vocab_raro(corpo, frequentes)
+        conto = db.upsert("livros", [{
+            "slug": slugify(f"{titulo_c}-{autor_nome}-{gid}-{n}"),
+            "titulo": titulo_c, "tipo": "conto", "palavras": n_pal, "capitulos_qtd": 1,
+            "nivel_linguagem": medidas.nivel(fl, mpf, raro), "flesch_pt": fl, "pct_vocab_raro": raro,
+            "media_palavras_frase": mpf, "capa_variante": ("brand", "deep", "paper")[(gid + n) % 3],
+            "fonte": "gutenberg", "fonte_id": f"{gid}#{n}", "colecao_id": livro_id, "ordem_colecao": n,
+        }], "fonte,fonte_id")[0]
+        db.upsert("livros_autores", [{**v, "livro_id": conto["id"]} for v in vinculos], "livro_id,autor_id,papel")
+        db.upsert_lotes("capitulos", [{"livro_id": conto["id"], "ordem": 1, "titulo": titulo_c,
+                                       "texto_atual": corpo, "texto_original": corpo_orig,
+                                       "palavras": n_pal}], "livro_id,ordem")
+        resultados.append(f"{titulo_c} ({publicar_ou_reter(db, conto['id'], publicar)})")
+    return resultados
+
+
+def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool, meta: dict | None = None,
+                   contos: bool = False) -> dict:
     l = meta
     if l is None:
         resultados = gutendex({"ids": gid})["results"]
@@ -413,6 +474,10 @@ def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool, meta: dic
 
     # Recalcula o DP agora que os vínculos existem; publica se pedido
     resultado = publicar_ou_reter(db, livro["id"], publicar)
+    if contos:
+        autor_nome = nome_natural(l["authors"][0]["name"]) if l["authors"] else str(gid)
+        feitos = gravar_contos(db, livro["id"], gid, original, vinculos, autor_nome, frequentes, publicar)
+        resultado += f" · {len(feitos)} contos"
 
     return {"id": gid, "titulo": titulo, "resultado": resultado, "capitulos": len(caps),
             "palavras": n_palavras, "flesch_pt": fl, "nivel": medidas.nivel(fl, mpf, raro),
@@ -431,7 +496,12 @@ def cmd_carregar(args) -> None:
     if not ids:
         sys.exit("Nenhum livro aprovado. Preencha livros_aprovados.txt ou use --ids.")
     inicio_total = time.monotonic()
+    com_contos = coletaneas(args)
     existentes = {} if args.forcar else ja_carregados(db, ids)
+    # coletânea marcada cujos contos ainda não existem: precisa reprocessar
+    for gid in com_contos:
+        if str(gid) in existentes and not db.get(f"livros?select=id&fonte_id=like.{gid}%23*&limit=1"):
+            existentes.pop(str(gid))
     meta = metadados_em_lote([g for g in ids if str(g) not in existentes])
     print(f"{len(ids)} livros · {len(existentes)} já carregados · {len(meta)} metadados em lote · "
           f"{args.paralelo} em paralelo", flush=True)
@@ -446,7 +516,7 @@ def cmd_carregar(args) -> None:
                 else:
                     r = {"id": gid, "resultado": f"já carregado ({e['status']})"}
             else:
-                r = carregar_livro(db, gid, frequentes, args.publicar, meta.get(gid))
+                r = carregar_livro(db, gid, frequentes, args.publicar, meta.get(gid), gid in com_contos)
         except Exception as e:  # um livro com problema não derruba a carga
             r = {"id": gid, "resultado": f"erro: {e}"}
         r["segundos"] = round(time.monotonic() - t0, 1)
@@ -473,6 +543,37 @@ def cmd_carregar(args) -> None:
         sys.exit(1)
 
 
+def cmd_reter(args) -> None:
+    url, chave = os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not chave:
+        sys.exit("Defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY.")
+    db = Supabase(url, chave)
+    for gid in args.ids:
+        db.patch("livros", f"fonte=eq.gutenberg&fonte_id=eq.{gid}", {"status": "retido"})
+        print(f"{gid} → retido")
+
+
+def cmd_previa_contos(args) -> None:
+    """Mostra os contos que seriam criados, sem gravar nada."""
+    ids = [gid for gid, marcas in ler_aprovados(Path(args.aprovados))] if not args.ids else args.ids
+    meta = metadados_em_lote(ids)
+    for gid in ids:
+        l = meta.get(gid)
+        if not l:
+            print(f"\n## {gid}: sem metadados")
+            continue
+        try:
+            texto = limpar_gutenberg(baixar_texto(l, gid))
+        except Exception as e:
+            print(f"\n## {gid} {l['title'][:60]}: erro {e}")
+            continue
+        contos = separar_contos(texto)
+        print(f"\n## {gid} · {l['title'][:70]} · {len(contos)} contos")
+        for t, c in contos[:40]:
+            n = len(medidas.palavras(c))
+            print(f"   - {t[:60]} · {n} palavras · ≈{max(1, -(-n // 200))} min")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -488,6 +589,13 @@ def main() -> None:
     k.add_argument("--paralelo", type=int, default=4, help="livros ao mesmo tempo (padrão 4)")
     k.add_argument("--forcar", action="store_true", help="reprocessa livros que já estão no banco")
     k.set_defaults(func=cmd_carregar)
+    r = sub.add_parser("reter", help="marca livros como retidos (saem da vitrine)")
+    r.add_argument("--ids", type=int, nargs="+", required=True)
+    r.set_defaults(func=cmd_reter)
+    v = sub.add_parser("previa-contos", help="lista os contos que seriam criados, sem gravar")
+    v.add_argument("--ids", type=int, nargs="*")
+    v.add_argument("--aprovados", default=str(AQUI / "livros_aprovados.txt"))
+    v.set_defaults(func=cmd_previa_contos)
     args = p.parse_args()
     args.func(args)
 
