@@ -51,6 +51,19 @@ jobs:
       - name: Testes do script
         working-directory: scripts/carga
         run: python -m unittest -v test_carga
+      - name: Dicionário da grafia (cache)
+        id: lexico
+        uses: actions/cache@v4
+        with:
+          path: scripts/carga/.cache/lexico_pt.txt
+          key: lexico-pt-v1-${{ hashFiles('scripts/carga/lexico.py') }}
+      - name: Gerar dicionário da grafia
+        if: steps.lexico.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/LibreOffice/dictionaries /tmp/dic
+          git -C /tmp/dic sparse-checkout set pt_BR
+          mkdir -p scripts/carga/.cache
+          python scripts/carga/lexico.py /tmp/dic/pt_BR/pt_BR.dic /tmp/dic/pt_BR/pt_BR.aff scripts/carga/.cache/lexico_pt.txt
       - name: Reter livros
         if: ${{ inputs.reter != '' && inputs.reter != null }}
         working-directory: scripts/carga

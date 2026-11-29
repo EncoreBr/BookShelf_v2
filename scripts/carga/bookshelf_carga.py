@@ -404,7 +404,8 @@ def gravar_contos(db: Supabase, livro_id: int, gid: int, original: str, vinculos
                   autor_nome: str, frequentes, publicar: bool) -> list[str]:
     """Cada conto vira um livro próprio, ligado à coletânea, com um capítulo só."""
     resultados = []
-    for n, (titulo_c, corpo_orig) in enumerate(separar_contos(original), start=1):
+    for n, (titulo_orig, corpo_orig) in enumerate(separar_contos(original), start=1):
+        titulo_c = grafia.atualizar(titulo_orig)
         corpo = grafia.atualizar(corpo_orig)
         n_pal = len(medidas.palavras(corpo))
         fl, mpf = medidas.flesch_pt(corpo), medidas.media_palavras_frase(corpo)
@@ -433,10 +434,12 @@ def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool, meta: dic
             return {"id": gid, "resultado": "não encontrado no Gutendex"}
         l = resultados[0]
     original = limpar_gutenberg(baixar_texto(l, gid))
-    titulo = l["title"].split(";")[0].split(":")[0].strip()
-    subtitulo = l["title"][len(titulo):].lstrip(":; ").strip() or None
+    titulo_bruto = l["title"].split(";")[0].split(":")[0].strip()
+    subtitulo = l["title"][len(titulo_bruto):].lstrip(":; ").strip() or None
+    titulo = grafia.atualizar(titulo_bruto)
+    subtitulo = grafia.atualizar(subtitulo) if subtitulo else None
     caps_orig = separar_capitulos(original, titulo)
-    caps = [(t, grafia.atualizar(c), c) for t, c in caps_orig]
+    caps = [(grafia.atualizar(t), grafia.atualizar(c), c) for t, c in caps_orig]
     atual = "\n\n".join(c for _, c, _ in caps)
 
     n_palavras = len(medidas.palavras(atual))
@@ -481,7 +484,9 @@ def carregar_livro(db: Supabase, gid: int, frequentes, publicar: bool, meta: dic
 
     return {"id": gid, "titulo": titulo, "resultado": resultado, "capitulos": len(caps),
             "palavras": n_palavras, "flesch_pt": fl, "nivel": medidas.nivel(fl, mpf, raro),
-            "grafia_alterada_pct": grafia.taxa_de_mudanca(original, atual)}
+            "grafia_alterada_pct": grafia.taxa_de_mudanca(original, atual),
+            "fora_dicionario_pct": grafia.fora_do_dicionario(atual),
+            "grafia_pendentes": " ".join(f"{p}({n})" for p, n in grafia.pendentes(atual, 12))}
 
 
 def cmd_carregar(args) -> None:
@@ -496,6 +501,8 @@ def cmd_carregar(args) -> None:
     if not ids:
         sys.exit("Nenhum livro aprovado. Preencha livros_aprovados.txt ou use --ids.")
     inicio_total = time.monotonic()
+    if grafia.lexico() is not None:
+        print("Dicionário da grafia v2 carregado.", flush=True)
     com_contos = coletaneas(args)
     existentes = {} if args.forcar else ja_carregados(db, ids)
     # coletânea marcada cujos contos ainda não existem: precisa reprocessar
@@ -536,7 +543,7 @@ def cmd_carregar(args) -> None:
     ordem = {g: i for i, g in enumerate(ids)}
     relatorio.sort(key=lambda r: ordem.get(r["id"], 0))
     print(f"Tempo total: {round(time.monotonic() - inicio_total)}s")
-    campos = ["id", "titulo", "resultado", "capitulos", "palavras", "flesch_pt", "nivel", "grafia_alterada_pct", "segundos"]
+    campos = ["id", "titulo", "resultado", "capitulos", "palavras", "flesch_pt", "nivel", "grafia_alterada_pct", "fora_dicionario_pct", "grafia_pendentes", "segundos"]
     with open(args.relatorio, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=campos, extrasaction="ignore")
         w.writeheader()

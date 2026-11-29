@@ -193,5 +193,39 @@ class Contos(unittest.TestCase):
         self.assertEqual(itens, [(55752, set()), (33056, {"contos"})])
 
 
+class GrafiaV2(unittest.TestCase):
+    """Dicionário mínimo, para testar as regras sem o arquivo de 10 milhões de formas."""
+    FORMAS = ["características", "pétalas", "estética", "ocidental", "compreende", "elas", "ele",
+              "paisagem", "paradoxais", "vai", "num", "daquele", "farmácia", "teatro", "cavalos",
+              "ontem", "ciência", "exata", "ato", "pronto", "quase", "país", "pais", "árvores",
+              "arvores", "esta", "está", "Egito", "esponsais", "nipônico", "a", "de", "o", "e"]
+
+    def setUp(self):
+        import tempfile
+        f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+        f.write("\n".join(self.FORMAS)); f.close()
+        grafia.usar_lexico(grafia.Lexico(f.name))
+
+    def tearDown(self):
+        grafia.usar_lexico(None)
+
+    def test_regras_e_acentos(self):
+        self.assertEqual(grafia.atualizar("caracteristicas esthetica occidental comprehende ellas"),
+                         "características estética ocidental compreende elas")
+        self.assertEqual(grafia.atualizar("paizagem paradoxaes vae petalas nipponico"),
+                         "paisagem paradoxais vai pétalas nipônico")
+
+    def test_elisao_crase_e_nomes(self):
+        self.assertEqual(grafia.atualizar("n'um dia foi á pharmacia d'aquelle Egypto"),
+                         "num dia foi à farmácia daquele Egito")
+
+    def test_nao_mexe_no_que_existe_e_resolve_homografos(self):
+        self.assertEqual(grafia.atualizar("esta está pais"), "esta está pais")
+        self.assertEqual(grafia.atualizar("as arvores do paiz"), "as árvores do país")
+
+    def test_excecoes_e_caixa(self):
+        self.assertEqual(grafia.atualizar("Hontem. Mez. Singular Occurrencia."), "Ontem. Mês. Singular Ocorrência.")
+
+
 if __name__ == "__main__":
     unittest.main()
