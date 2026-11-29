@@ -20,6 +20,10 @@ on:
       paralelo:
         description: Livros ao mesmo tempo
         default: "4"
+      reter:
+        description: Ids a reter (saem da vitrine), separados por espaço
+        required: false
+        default: ""
   push:
     branches: [main]
     paths:
@@ -46,6 +50,10 @@ jobs:
       - name: Testes do script
         working-directory: scripts/carga
         run: python -m unittest -v test_carga
+      - name: Reter livros
+        if: ${{ inputs.reter != '' && inputs.reter != null }}
+        working-directory: scripts/carga
+        run: python bookshelf_carga.py reter --ids ${{ inputs.reter }}
       - name: Carregar livros
         working-directory: scripts/carga
         run: |

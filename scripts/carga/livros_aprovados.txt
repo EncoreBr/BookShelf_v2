@@ -1,14 +1,16 @@
 # Livros aprovados pelo PO para a carga (um id do Project Gutenberg por linha).
 # Gere a lista com: python bookshelf_carga.py candidatos  (ou o workflow "Acervo · candidatos")
 # e copie para cá o gutenberg_id dos aprovados. Texto depois de # é comentário.
-62383
+# Coletânea de contos: escreva "contos" depois do id (ex.: 33056 contos) para criar cada conto
+# como livro próprio. Confira antes com o workflow "Acervo · prévia de contos".
+# 62383  retido pelo PO em 29/11/2026: Bíblia Sagrada (não é leitura literária)
 55752
-31552
+# 31552  retido pelo PO em 29/11/2026: Novo dicionário da língua portuguesa (não é leitura literária)
 3333
 54829
 23400
 40409
-22044
+# 22044  retido pelo PO em 29/11/2026: Índice cronológico da História do Brasil (não é leitura literária)
 33056
 21406
 23145

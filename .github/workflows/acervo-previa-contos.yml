@@ -1,0 +1,28 @@
+name: Acervo · prévia de contos
+
+# Mostra no log os contos que o script encontraria em cada livro, sem gravar nada no banco.
+# Use para decidir quais coletâneas marcar com "contos" em livros_aprovados.txt.
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: Ids do Gutenberg separados por espaço (vazio = todos os aprovados)
+        required: false
+        default: ""
+
+jobs:
+  previa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IDS: ${{ inputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prévia
+        working-directory: scripts/carga
+        run: |
+          if [ -n "$IDS" ]; then python bookshelf_carga.py previa-contos --ids $IDS
+          else python bookshelf_carga.py previa-contos; fi

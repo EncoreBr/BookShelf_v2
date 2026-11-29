@@ -177,5 +177,21 @@ class Desempenho(unittest.TestCase):
         self.assertEqual(db.patches, [{"status": "publicado"}])
 
 
+class Contos(unittest.TestCase):
+    def test_separa_contos_por_titulo_em_maiusculas(self):
+        t = ("Sumario curto.\n\nA CARTOMANTE\n\n" + "Hamlet observa a Horacio. " * 120 +
+             "\n\nI\n\nContinua. " + "palavra " * 50 + "\n\nMISSA DO GALO\n\n" + "Nunca pude entender. " * 120)
+        contos = bc.separar_contos(t)
+        self.assertEqual([c[0] for c in contos], ["A Cartomante", "Missa do Galo"])
+        self.assertIn("Continua", contos[0][1])  # numeral romano interno não vira conto
+
+    def test_marca_contos_na_lista(self):
+        import tempfile, pathlib
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+            f.write("# comentario\n55752\n33056 contos  # Historias sem data\n# 62383 retido\n")
+        itens = bc.ler_aprovados(pathlib.Path(f.name))
+        self.assertEqual(itens, [(55752, set()), (33056, {"contos"})])
+
+
 if __name__ == "__main__":
     unittest.main()
