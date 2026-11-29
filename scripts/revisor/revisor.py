@@ -216,14 +216,61 @@ def escolher_flash(nomes: list[str]) -> str | None:
     return max(candidatos, key=versao) if candidatos else None
 
 
-def chamar_gemini(sistema: str, usuario: str, modelo: str, chave: str, max_tokens: int, ritmo: Ritmo) -> tuple[str, dict]:
+def gratuitos_em_ordem(nomes: list[str]) -> list[str]:
+    """Flash estáveis (mais novo primeiro) e depois Flash-Lite. Cada modelo tem a sua cota diária
+    no nível gratuito; quando uma acaba, o revisor passa para o próximo."""
+    def versao(nome: str) -> tuple:
+        return tuple(int(x) for x in re.findall(r"\d+", nome.split("-flash")[0]))
+    flash = sorted((n for n in nomes if re.fullmatch(r"gemini-[\d.]+-flash", n)), key=versao, reverse=True)
+    lite = sorted((n for n in nomes if re.fullmatch(r"gemini-[\d.]+-flash-lite", n)), key=versao, reverse=True)
+    return flash + lite
+
+
+def tipo_de_cota(corpo: str) -> str:
+    """'dia' quando a cota diária acabou, 'minuto' quando é só o ritmo, '' se não der para saber."""
+    try:
+        detalhes = json.loads(corpo).get("error", {}).get("details", [])
+    except ValueError:
+        detalhes = []
+    ids = " ".join(v.get("quotaId", "") for d in detalhes for v in d.get("violations", []))
+    texto = ids or corpo
+    if "PerDay" in texto or "per day" in texto.lower():
+        return "dia"
+    if "PerMinute" in texto or "per minute" in texto.lower():
+        return "minuto"
+    return ""
+
+
+class Rodizio:
+    """Modelo atual do Gemini; troca para o próximo quando a cota diária do atual acaba."""
+    def __init__(self, modelos: list[str]):
+        self.modelos, self.i, self.trava = modelos, 0, threading.Lock()
+
+    @property
+    def atual(self) -> str | None:
+        return self.modelos[self.i] if self.i < len(self.modelos) else None
+
+    def esgotou(self, modelo: str) -> str | None:
+        with self.trava:
+            if self.atual == modelo:
+                self.i += 1
+                if self.atual:
+                    print(f"TROCA · cota diária de {modelo} acabou; seguindo com {self.atual}", flush=True)
+            return self.atual
+
+
+def chamar_gemini(sistema: str, usuario: str, rodizio: Rodizio, chave: str, max_tokens: int, ritmo: Ritmo) -> tuple[str, dict]:
     corpo = {
         "systemInstruction": {"parts": [{"text": sistema}]},
         "contents": [{"role": "user", "parts": [{"text": usuario}]}],
         # o modelo "pensa" antes de responder e isso consome saída: folga generosa
         "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": max_tokens + 8_000},
     }
-    for tentativa in range(5):
+    tentativa = 0
+    while True:
+        modelo = rodizio.atual
+        if not modelo:
+            raise CotaEsgotada("cota diária gratuita de todos os modelos esgotada; rode de novo amanhã (renova à meia-noite do Pacífico)")
         ritmo.esperar()
         try:
             dados = _gemini_req(f"models/{modelo}:generateContent", chave, corpo)
@@ -232,20 +279,21 @@ def chamar_gemini(sistema: str, usuario: str, modelo: str, chave: str, max_token
             if not texto:
                 raise ValueError(f"resposta vazia ({cand.get('finishReason', 'sem motivo')})")
             uso = dados.get("usageMetadata", {})
-            return texto, {"input_tokens": uso.get("promptTokenCount", 0),
+            return texto, {"input_tokens": uso.get("promptTokenCount", 0), "modelo": modelo,
                            "output_tokens": uso.get("candidatesTokenCount", 0) + uso.get("thoughtsTokenCount", 0)}
         except urllib.error.HTTPError as e:
-            corpo_erro = e.read().decode(errors="replace")[:400]
+            corpo_erro = e.read().decode(errors="replace")
             if e.code in (402, 403):
                 raise CotaEsgotada("a chave pertence a um projeto com faturamento (pré-pago sem crédito) ou sem permissão; "
                                    "crie a chave num projeto do AI Studio sem faturamento para usar o nível gratuito") from None
-            if e.code == 429 and ("PerDay" in corpo_erro or "per day" in corpo_erro.lower()):
-                raise CotaEsgotada("cota diária gratuita esgotada; rode de novo amanhã (renova à meia-noite do Pacífico)") from None
-            if e.code in (429, 500, 503) and tentativa < 4:
-                time.sleep(20 * (tentativa + 1))
+            if e.code == 429 and tipo_de_cota(corpo_erro) == "dia":
+                rodizio.esgotou(modelo)
                 continue
-            raise RuntimeError(f"Gemini {e.code}: {corpo_erro}") from None
-    raise RuntimeError("Gemini indisponível")
+            tentativa += 1
+            if e.code in (429, 500, 503) and tentativa <= 6:
+                time.sleep(min(120, 20 * tentativa))  # 503 = modelo sobrecarregado; costuma passar
+                continue
+            raise RuntimeError(f"Gemini {e.code}: {corpo_erro[:300]}") from None
 
 
 # ------------------------------------------------------------------ banco
@@ -316,11 +364,12 @@ def cmd_gerar(args) -> None:
     db = conectar()
     gemini, claude = os.environ.get("GEMINI_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
     if gemini:
-        modelo = args.modelo or escolher_flash(modelos_gemini(gemini))
-        if not modelo:
+        lista = [args.modelo] if args.modelo else gratuitos_em_ordem(modelos_gemini(gemini))
+        if not lista:
             sys.exit("Nenhum modelo Flash disponível nesta chave; rode 'modelos' e informe um em REVISOR_MODELO.")
-        ritmo = Ritmo(args.rpm)
-        chamar = lambda s, u, m: chamar_gemini(s, u, modelo, gemini, m, ritmo)  # noqa: E731
+        rodizio, ritmo = Rodizio(lista), Ritmo(args.rpm)
+        modelo = " → ".join(lista)
+        chamar = lambda s, u, m: chamar_gemini(s, u, rodizio, gemini, m, ritmo)  # noqa: E731
     elif claude:
         modelo = args.modelo or MODELO_CLAUDE
         chamar = lambda s, u, m: chamar_claude(s, u, modelo, claude, m)  # noqa: E731
@@ -345,11 +394,11 @@ def cmd_gerar(args) -> None:
         except ValueError:  # uma segunda chance com o lembrete do formato
             resposta, uso2 = chamar(sistema, mensagem_usuario(livro, cap) +
                                     "\n\nResponda somente com o JSON do formato pedido.", max_tokens)
-            uso = {k: uso.get(k, 0) + uso2.get(k, 0) for k in ("input_tokens", "output_tokens")}
+            uso = {**{k: uso.get(k, 0) + uso2.get(k, 0) for k in ("input_tokens", "output_tokens")}, "modelo": uso2.get("modelo")}
             limpo, descartes = validar(ler_json(resposta), texto, nivel)
         db.upsert("apoio_leitura", [{
             "capitulo_id": cap["id"], "livro_id": livro["id"], **limpo,
-            "modelo": args.modelo, "prompt_versao": PROMPT_VERSAO, "hash_texto": hash_texto(texto),
+            "modelo": uso.get("modelo") or args.modelo, "prompt_versao": PROMPT_VERSAO, "hash_texto": hash_texto(texto),
             "revisado_por_po": False,
         }], "capitulo_id")
         totais["entrada"] += uso.get("input_tokens", 0)
@@ -389,7 +438,19 @@ def cmd_modelos(args) -> None:
     nomes = modelos_gemini(chave)
     for n in sorted(nomes):
         print(n)
-    print(f"\nEscolhido por padrão: {escolher_flash(nomes)}")
+    print("\nOrdem de uso no nível gratuito: " + " → ".join(gratuitos_em_ordem(nomes)))
+
+
+def cmd_amostra(args) -> None:
+    """Mostra no log os últimos apoios gerados, para o PO avaliar a qualidade."""
+    db = conectar()
+    linhas = db.get(f"apoio_leitura?select=capitulo_id,modelo,glossario,dificuldades,contexto,sintese,avisos,"
+                    f"capitulos(ordem,titulo,livros(titulo))&order=gerado_em.desc&limit={args.limite or 3}")
+    for a in linhas:
+        cap = a.get("capitulos") or {}
+        print(f"\n=== {(cap.get('livros') or {}).get('titulo')} · cap. {cap.get('ordem')} ({a['modelo']})")
+        print(json.dumps({k: a[k] for k in ("sintese", "contexto", "glossario", "dificuldades", "avisos")},
+                         ensure_ascii=False, indent=2))
 
 
 def main() -> None:
@@ -397,17 +458,19 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("modelos")
     m.set_defaults(livros=[], limite=0, refazer=False)
+    a = sub.add_parser("amostra")
+    a.add_argument("--limite", type=int, default=3)
     for nome in ("estimar", "gerar"):
         s = sub.add_parser(nome)
         s.add_argument("--livros", nargs="*", default=[], help="slugs (vazio = todos os publicados)")
         s.add_argument("--limite", type=int, default=0, help="máximo de capítulos nesta rodada")
         s.add_argument("--refazer", action="store_true", help="gera de novo mesmo se já existe")
         s.add_argument("--modelo", default=os.environ.get("REVISOR_MODELO") or None)
-        s.add_argument("--paralelo", type=int, default=2)
+        s.add_argument("--paralelo", type=int, default=1)
         s.add_argument("--rpm", type=int, default=int(os.environ.get("REVISOR_RPM") or 8),
                        help="requisições por minuto no Gemini gratuito")
     args = p.parse_args()
-    {"estimar": cmd_estimar, "gerar": cmd_gerar, "modelos": cmd_modelos}[args.cmd](args)
+    {"estimar": cmd_estimar, "gerar": cmd_gerar, "modelos": cmd_modelos, "amostra": cmd_amostra}[args.cmd](args)
 
 
 if __name__ == "__main__":

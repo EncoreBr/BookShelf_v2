@@ -75,5 +75,27 @@ class TestGemini(unittest.TestCase):
         self.assertGreaterEqual(revisor.time.monotonic() - inicio, 0.19)
 
 
+
+class TestRodizio(unittest.TestCase):
+    def test_ordem_flash_depois_lite(self):
+        nomes = ["gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite",
+                 "gemini-3.8-flash-tts", "gemini-flash-latest", "gemini-3.8-pro"]
+        self.assertEqual(revisor.gratuitos_em_ordem(nomes),
+                         ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+
+    def test_tipo_de_cota(self):
+        dia = '{"error": {"details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}'
+        minuto = '{"error": {"details": [{"violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]}]}}'
+        self.assertEqual(revisor.tipo_de_cota(dia), "dia")
+        self.assertEqual(revisor.tipo_de_cota(minuto), "minuto")
+        self.assertEqual(revisor.tipo_de_cota("qualquer"), "")
+
+    def test_rodizio_troca_uma_vez_por_modelo(self):
+        r = revisor.Rodizio(["a", "b"])
+        self.assertEqual(r.esgotou("a"), "b")
+        self.assertEqual(r.esgotou("a"), "b")  # outra thread avisando o mesmo modelo não pula o "b"
+        self.assertIsNone(r.esgotou("b"))
+
+
 if __name__ == "__main__":
     unittest.main()
